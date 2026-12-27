@@ -4,18 +4,28 @@ export type CategoryId = string;
 export type CurrencyCode = 'BDT' | 'USD' | 'EUR' | 'GBP' | 'INR' | 'AED';
 export type LanguageCode = 'en' | 'bn';
 export type ThemeMode = 'dark' | 'light';
-export type UserRole = 'customer' | 'provider' | 'admin';
+
+/**
+ * STRICT SINGLE-OWNER ROLE MODEL
+ * Exactly two roles exist in BX MOBILE ZONE:
+ * - 'customer': Standard storefront shoppers & service clients
+ * - 'super_admin': Website owner inside the separate /bx-control-center portal
+ * No provider, vendor, seller, or multi-vendor roles exist.
+ */
+export type UserRole = 'customer' | 'super_admin';
+
 export type ServiceMode = 'in-person' | 'remote' | 'hybrid';
-export type ServiceStatus = 'pending' | 'approved' | 'rejected' | 'inactive';
+export type ServiceStatus = 'draft' | 'published' | 'inactive' | 'archived';
 export type ItemType = 'physical' | 'digital' | 'service' | 'rental' | 'credit' | 'license' | 'firmware';
 export type AvailabilityStatus = 'in_stock' | 'out_of_stock' | 'preorder' | 'on_demand';
-export type ProductStatus = 'draft' | 'pending' | 'published' | 'archived' | 'rejected';
+export type ProductStatus = 'draft' | 'published' | 'archived';
 
 export type OrderStatus =
   | 'pending'
   | 'confirmed'
-  | 'assigned'
-  | 'in_progress'
+  | 'processing'
+  | 'ready_for_delivery'
+  | 'service_in_progress'
   | 'completed'
   | 'closed'
   | 'cancelled'
@@ -31,43 +41,85 @@ export type PaymentMethod =
   | 'stripe_sandbox'
   | 'pay_on_completion';
 
-export type PaymentStatus = 'sandbox_pending' | 'sandbox_authorized' | 'refunded';
+export type PaymentStatus = 'sandbox_pending' | 'sandbox_authorized' | 'failed' | 'refunded';
+
+export type AccountSection =
+  | 'overview'
+  | 'profile'
+  | 'orders'
+  | 'order-detail'
+  | 'wishlist'
+  | 'cart'
+  | 'addresses'
+  | 'notifications'
+  | 'support'
+  | 'security';
+
+export type AdminSection =
+  | 'login'
+  | 'dashboard'
+  | 'categories'
+  | 'products'
+  | 'services'
+  | 'orders'
+  | 'customers'
+  | 'payments'
+  | 'refunds'
+  | 'reviews'
+  | 'support'
+  | 'analytics'
+  | 'content'
+  | 'coupons'
+  | 'inventory'
+  | 'notifications'
+  | 'settings'
+  | 'audit-logs';
 
 export type AppRoute =
+  // Public Customer Storefront
   | { page: 'home' }
+  | { page: 'shop'; category?: string; subcategory?: string; query?: string; dealsOnly?: boolean }
   | { page: 'categories' }
-  | { page: 'services'; category?: string; subcategory?: string; query?: string }
-  | { page: 'service-detail'; serviceId: string }
-  | { page: 'product-detail'; productId: string }
+  | { page: 'category-detail'; slug: string }
+  | { page: 'products'; category?: string; query?: string }
+  | { page: 'product-detail'; slug: string }
+  | { page: 'services'; category?: string; query?: string }
+  | { page: 'service-detail'; slug: string }
+  | { page: 'search'; query?: string }
+  | { page: 'deals' }
   | { page: 'cart' }
   | { page: 'checkout' }
   | { page: 'order-confirmation'; orderNumber: string }
-  | { page: 'providers' }
-  | { page: 'provider-profile'; providerId: string }
-  | { page: 'become-provider' }
   | { page: 'booking'; serviceId: string; packageIndex?: number }
   | { page: 'track-order'; orderNumber?: string }
   | { page: 'about' }
   | { page: 'contact' }
-  | { page: 'help' }
   | { page: 'faq' }
+  | { page: 'privacy-policy' }
   | { page: 'terms' }
-  | { page: 'privacy' }
-  | { page: 'refund' }
+  | { page: 'refund-policy' }
+  | { page: 'shipping-policy' }
+  // Customer Authentication & Account
   | { page: 'login' }
   | { page: 'register' }
   | { page: 'forgot-password' }
-  | { page: 'dashboard'; section?: 'customer' | 'provider' | 'admin'; tab?: string };
+  | { page: 'account'; section: AccountSection; orderId?: string }
+  // Separate Super Admin Portal (/bx-control-center)
+  | { page: 'admin'; section: AdminSection };
 
 export interface CategoryRecord {
   id: string;
   slug: string;
+  parentId?: string;
   nameEn: string;
   nameBn: string;
   descriptionEn: string;
   descriptionBn: string;
   icon?: string;
   imageUrl?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  provenance?: 'verified_reference_structure' | 'proposed_category' | 'custom';
   order: number;
   published?: boolean;
   active: boolean;
@@ -81,6 +133,7 @@ export interface SubcategoryRecord {
   id: string;
   categoryId: string;
   parentId?: string;
+  slug?: string;
   nameEn: string;
   nameBn?: string;
   descriptionEn?: string;
@@ -106,6 +159,7 @@ export interface RentalDurationOption {
 
 export interface ProductRecord {
   id: string;
+  slug?: string;
   titleEn: string;
   titleBn?: string;
   descriptionEn: string;
@@ -117,7 +171,9 @@ export interface ProductRecord {
   brand?: string;
   sku?: string;
   priceBdt: number;
+  salePriceBdt?: number;
   discountPercent?: number;
+  currency?: CurrencyCode;
   stock?: number;
   lowStockThreshold?: number;
   availability: AvailabilityStatus;
@@ -125,8 +181,11 @@ export interface ProductRecord {
   imageUrls?: string[];
   variants?: ProductVariantOption[];
   rentalDurations?: RentalDurationOption[];
-  providerId?: string;
-  providerName?: string;
+  attributes?: Record<string, string>;
+  tags?: string[];
+  keywords?: string[];
+  seoTitle?: string;
+  seoDescription?: string;
   status: ProductStatus;
   published: boolean;
   featured?: boolean;
@@ -145,45 +204,28 @@ export interface ServicePackage {
 
 export interface ServiceRecord {
   id: string;
-  providerId: string;
-  providerName: string;
+  slug?: string;
   categoryId: string;
   subcategory: string;
   titleEn: string;
   titleBn?: string;
   descriptionEn: string;
   descriptionBn?: string;
+  instructions?: string;
+  requirements?: string;
   basePriceBdt: number;
   deliveryDays: number;
+  durationLabel?: string;
   serviceMode: ServiceMode;
-  country?: string;
+  availability?: AvailabilityStatus;
   imageUrl?: string;
   ratingAvg?: number;
   ratingCount?: number;
   status: ServiceStatus;
-  isDemo?: boolean;
+  featured?: boolean;
   packages?: ServicePackage[];
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
-}
-
-export interface PublicProviderRecord {
-  id: string;
-  ownerId: string;
-  businessName: string;
-  headline?: string;
-  bio?: string;
-  country: string;
-  city?: string;
-  categories: string[];
-  skills?: string[];
-  verified: boolean;
-  ratingAvg?: number;
-  ratingCount?: number;
-  completedJobs?: number;
-  responseTime?: string;
-  available: boolean;
-  isDemo?: boolean;
+  createdBy?: string;
+  updatedBy?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -229,7 +271,7 @@ export interface NotificationRecord {
   userId: string;
   title: string;
   message: string;
-  type: 'order' | 'provider' | 'support' | 'system';
+  type: 'order' | 'payment' | 'refund' | 'support' | 'system';
   read: boolean;
   createdAt?: Timestamp;
 }
@@ -255,26 +297,6 @@ export interface CartItem {
   unitPriceBdt: number;
   quantity: number;
   imageUrl?: string;
-  providerId: string;
-  providerName: string;
-}
-
-export interface ProviderApplicationRecord {
-  id: string;
-  applicantId: string;
-  businessName: string;
-  country: string;
-  city?: string;
-  phone: string;
-  categories: string[];
-  skills?: string[];
-  experienceYears?: number;
-  bio: string;
-  verificationNote?: string;
-  status: 'pending' | 'approved' | 'rejected';
-  reviewNote?: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
 }
 
 export interface OrderRecord {
@@ -282,19 +304,24 @@ export interface OrderRecord {
   orderNumber: string;
   customerId: string;
   customerName: string;
-  providerId: string;
-  providerName: string;
+  customerEmail?: string;
   serviceId: string;
   serviceTitle: string;
   categoryId: string;
   packageName: string;
+  subtotalBdt: number;
+  discountBdt?: number;
+  shippingBdt?: number;
+  taxBdt?: number;
   priceBdt: number;
-  commissionBdt: number;
+  couponCode?: string;
   currency: CurrencyCode;
   displayAmount: number;
   bookingDate: string;
   deliveryEstimate?: string;
   customerNotes?: string;
+  adminInternalNote?: string;
+  adminCustomerNote?: string;
   deviceInfo?: string;
   serviceAddress?: string;
   contactPhone?: string;
@@ -314,6 +341,7 @@ export interface OrderItemSnapshotRecord {
   itemType: ItemType;
   titleSnapshot: string;
   variantSnapshot?: string;
+  skuSnapshot?: string;
   unitPriceBdt: number;
   quantity: number;
   subtotalBdt: number;
@@ -323,6 +351,7 @@ export interface OrderItemSnapshotRecord {
 export interface PaymentRecord {
   id: string;
   orderId: string;
+  orderNumber?: string;
   customerId: string;
   method: PaymentMethod;
   amountBdt: number;
@@ -330,12 +359,15 @@ export interface PaymentRecord {
   status: PaymentStatus;
   mode: 'sandbox';
   reference?: string;
+  gatewayPayloadNote?: string;
   createdAt?: Timestamp;
+  updatedAt?: Timestamp;
 }
 
 export interface RefundRecord {
   id: string;
   orderId: string;
+  orderNumber?: string;
   customerId: string;
   amountBdt: number;
   reason: string;
@@ -343,15 +375,6 @@ export interface RefundRecord {
   adminNote?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
-}
-
-export interface ProviderAssignmentRecord {
-  id: string;
-  orderId: string;
-  providerId: string;
-  assignedBy: string;
-  note?: string;
-  createdAt?: Timestamp;
 }
 
 export interface OrderHistoryRecord {
@@ -376,26 +399,14 @@ export interface OrderMessageRecord {
 export interface ReviewRecord {
   id: string;
   orderId: string;
-  serviceId: string;
-  providerId: string;
+  itemId: string;
+  itemType: 'product' | 'service';
   customerId: string;
   customerName: string;
   rating: number;
   comment: string;
+  status?: 'published' | 'hidden';
   createdAt?: Timestamp;
-}
-
-export interface PayoutRequestRecord {
-  id: string;
-  providerId: string;
-  providerName: string;
-  amountBdt: number;
-  method: 'bkash' | 'nagad' | 'rocket' | 'bank_transfer' | 'international_wire';
-  accountNote: string;
-  status: 'pending' | 'approved' | 'paid' | 'rejected';
-  adminNote?: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
 }
 
 export interface SupportTicketRecord {
@@ -412,6 +423,33 @@ export interface SupportTicketRecord {
   updatedAt?: Timestamp;
 }
 
+export interface CouponRecord {
+  id: string;
+  code: string;
+  description?: string;
+  discountType: 'percent' | 'fixed';
+  discountValue: number;
+  minOrderBdt?: number;
+  maxUses?: number;
+  usedCount: number;
+  active: boolean;
+  expiresAt?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface InventoryRecord {
+  id: string;
+  productId: string;
+  productTitle: string;
+  sku?: string;
+  quantity: number;
+  lowStockThreshold: number;
+  status: AvailabilityStatus;
+  note?: string;
+  updatedAt?: Timestamp;
+}
+
 export interface SiteSettingsRecord {
   siteName?: string;
   logoUrl?: string;
@@ -420,11 +458,20 @@ export interface SiteSettingsRecord {
   supportPhone?: string;
   defaultCurrency: CurrencyCode;
   defaultLanguage: LanguageCode;
-  commissionPercent: number;
+  shippingFlatBdt?: number;
+  taxPercent?: number;
+  enableExchangeConversion?: boolean;
+  verifiedRatesFromBdt?: Partial<Record<CurrencyCode, number>>;
+  heroEyebrowEn?: string;
+  heroEyebrowBn?: string;
   heroTitleEn?: string;
   heroTitleBn?: string;
+  heroSubtitleEn?: string;
+  heroSubtitleBn?: string;
   announcementEn?: string;
   announcementBn?: string;
+  aboutEn?: string;
+  aboutBn?: string;
   seoDescription?: string;
   paymentMode: 'sandbox';
   updatedAt?: Timestamp;
@@ -435,6 +482,7 @@ export type PlatformSettingsRecord = SiteSettingsRecord;
 export interface AuditLogRecord {
   id: string;
   actorId: string;
+  actorEmail?: string;
   action: string;
   targetType: string;
   targetId: string;

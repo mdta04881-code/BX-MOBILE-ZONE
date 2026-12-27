@@ -5,29 +5,27 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import {
-  db,
-  handleFirestoreError,
-  OperationType,
-} from './firebase.ts';
+import { db, handleFirestoreError, OperationType } from './firebase.ts';
 import { CATALOG_TREE, FLAT_DEFAULT_SUBCATEGORIES } from './catalogTree.ts';
-import { DEMO_PROVIDERS_SEED, DEMO_SERVICES_SEED, STRICT_CATEGORIES } from './catalog.ts';
 import type {
   AuditLogRecord,
   AvailabilityStatus,
   CartItem,
-  CategoryId,
   CategoryRecord,
+  CouponRecord,
   CurrencyCode,
+  InventoryRecord,
   ItemType,
   LanguageCode,
   NotificationRecord,
@@ -38,13 +36,9 @@ import type {
   OrderStatus,
   PaymentMethod,
   PaymentRecord,
-  PayoutRequestRecord,
   ProductRecord,
   ProductStatus,
   ProductVariantOption,
-  ProviderApplicationRecord,
-  ProviderAssignmentRecord,
-  PublicProviderRecord,
   RefundRecord,
   RentalDurationOption,
   ReviewRecord,
@@ -62,182 +56,256 @@ import type {
   WishlistItemRecord,
 } from '../types/marketplace.ts';
 
-function sanitizeId(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 120) || 'item';
-}
+const clampStr = (val: string | undefined, max: number) => (val ?? '').trim().slice(0, max);
 
-function slugify(raw: string): string {
-  return raw
+const safeId = (raw: string) =>
+  raw
     .toLowerCase()
     .trim()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 90) || `cat-${Date.now()}`;
+    .slice(0, 64) || `item-${Date.now()}`;
+
+function sortByCreatedDesc<T extends { createdAt?: { toMillis?: () => number } }>(items: T[]): T[] {
+  return [...items].sort((a, b) => {
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+}
+
+function normalizeUserRole(raw?: string): UserRole {
+  return raw === 'super_admin' || raw === 'admin' ? 'super_admin' : 'customer';
+}
+
+export function generateOrderNumber(): string {
+  const now = new Date();
+  const y = String(now.getFullYear()).slice(-2);
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+  return `BXM-${y}${m}${d}-${rand}`;
+}
+
+export function computeEffectiveProductPrice(
+  product: ProductRecord,
+  variantLabel?: string,
+): { unitPriceBdt: number; sku?: string } {
+  if (variantLabel) {
+    const rentalHit = product.rentalDurations?.find(
+      (r) => `${r.label} (${r.hours}h)` === variantLabel || r.label === variantLabel,
+    );
+    if (rentalHit) return { unitPriceBdt: Math.max(0, Math.round(rentalHit.priceBdt)), sku: product.sku };
+    const varHit = product.variants?.find((v) => v.label === variantLabel);
+    if (varHit) return { unitPriceBdt: Math.max(0, Math.round(varHit.priceBdt)), sku: varHit.sku || product.sku };
+  }
+  if (typeof product.salePriceBdt === 'number' && product.salePriceBdt >= 0 && product.salePriceBdt < product.priceBdt) {
+    return { unitPriceBdt: Math.round(product.salePriceBdt), sku: product.sku };
+  }
+  if (product.discountPercent && product.discountPercent > 0) {
+    return {
+      unitPriceBdt: Math.max(0, Math.round(product.priceBdt * (1 - product.discountPercent / 100))),
+      sku: product.sku,
+    };
+  }
+  return { unitPriceBdt: Math.max(0, Math.round(product.priceBdt)), sku: product.sku };
+}
+
+/* =========================================================================
+ * Audit Log & Notifications Helpers
+ * ========================================================================= */
+async function writeAuditLog(
+  actorId: string,
+  action: string,
+  targetType: string,
+  targetId: string,
+  summary: string,
+  actorEmail?: string,
+): Promise<void> {
+  try {
+    await addDoc(collection(db, 'auditLogs'), {
+      actorId,
+      actorEmail: clampStr(actorEmail, 160),
+      action: clampStr(action, 80),
+      targetType: clampStr(targetType, 60),
+      targetId: clampStr(targetId, 120),
+      summary: clampStr(summary, 400),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Do not break user flow if optional audit write fails
+  }
+}
+
+export async function pushNotification(
+  userId: string,
+  title: string,
+  message: string,
+  type: NotificationRecord['type'],
+): Promise<void> {
+  try {
+    await addDoc(collection(db, 'notifications'), {
+      userId,
+      title: clampStr(title, 120),
+      message: clampStr(message, 500),
+      type,
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking notification
+  }
+}
+
+/* =========================================================================
+ * Auth, Profile & Authoritative Role Resolution (NO Auto-Admin Promotion!)
+ * ========================================================================= */
+export async function resolveIsSuperAdmin(uid: string, emailVerified: boolean): Promise<boolean> {
+  if (!uid || !emailVerified) return false;
+  try {
+    const [adminSnap, roleSnap] = await Promise.all([
+      getDoc(doc(db, 'admins', uid)).catch(() => null),
+      getDoc(doc(db, 'roles', uid)).catch(() => null),
+    ]);
+    if (adminSnap?.exists()) return true;
+    if (roleSnap?.exists()) {
+      const roleVal = String(roleSnap.data()?.role ?? '');
+      if (roleVal === 'super_admin' || roleVal === 'admin') return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export async function ensureUserProfile(
   uid: string,
   email: string,
   displayName: string,
-  defaultLanguage: LanguageCode = 'en',
-  defaultCurrency: CurrencyCode = 'BDT',
+  language: LanguageCode,
+  currency: CurrencyCode,
 ): Promise<UserProfileRecord> {
-  const path = `users/${uid}`;
+  const ref = doc(db, 'users', uid);
   try {
-    const ref = doc(db, 'users', uid);
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      return snap.data() as UserProfileRecord;
+      const data = snap.data() as UserProfileRecord;
+      return { ...data, uid, role: normalizeUserRole(data.role) };
     }
-    const profileData = {
+    // Every new Google Sign-In strictly starts as 'customer'. Never auto-grant super_admin.
+    const payload: Record<string, unknown> = {
       uid,
-      email: email.slice(0, 254),
-      displayName: (displayName || email.split('@')[0] || 'User').slice(0, 100),
-      language: defaultLanguage,
-      currency: defaultCurrency,
-      role: 'customer' as UserRole,
+      email: clampStr(email, 160),
+      displayName: clampStr(displayName || email.split('@')[0] || 'Customer', 80),
+      phone: '',
+      country: 'Bangladesh',
+      language,
+      currency,
+      role: 'customer',
+      accountStatus: 'active',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    await setDoc(ref, profileData);
-    const created = await getDoc(ref);
-    return created.data() as UserProfileRecord;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export interface ResolvedRoles {
-  isAdmin: boolean;
-  isProvider: boolean;
-  primaryRole: UserRole;
-}
-
-/**
- * Authoritatively checks Firestore RBAC collections (`admins/{uid}`, `roles/{uid}`,
- * and verified `providers/{uid}`) after sign-in. Never grants admin from email strings.
- */
-export async function resolveAuthorizedRoles(
-  uid: string,
-  emailVerified: boolean,
-): Promise<ResolvedRoles> {
-  if (!emailVerified) {
-    return { isAdmin: false, isProvider: false, primaryRole: 'customer' };
-  }
-  const [adminSnap, roleSnap, providerSnap] = await Promise.all([
-    getDoc(doc(db, 'admins', uid)).catch(() => null),
-    getDoc(doc(db, 'roles', uid)).catch(() => null),
-    getDoc(doc(db, 'providers', uid)).catch(() => null),
-  ]);
-  const roleDocData = roleSnap?.exists() ? (roleSnap.data() as { role?: string }) : null;
-  const isAdmin = Boolean(adminSnap?.exists() || roleDocData?.role === 'admin');
-  const isProvider = Boolean(
-    isAdmin || roleDocData?.role === 'provider' || (providerSnap?.exists() && Boolean(providerSnap.data()?.verified)),
-  );
-  const primaryRole: UserRole = isAdmin ? 'admin' : isProvider ? 'provider' : 'customer';
-  return { isAdmin, isProvider, primaryRole };
-}
-
-export async function updateProviderAvailability(
-  providerId: string,
-  available: boolean,
-): Promise<void> {
-  const path = `providers/${providerId}`;
-  try {
-    await updateDoc(doc(db, 'providers', providerId), {
-      available,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    await setDoc(ref, payload);
+    return {
+      uid,
+      email: String(payload.email),
+      displayName: String(payload.displayName),
+      phone: '',
+      country: 'Bangladesh',
+      language,
+      currency,
+      role: 'customer',
+      accountStatus: 'active',
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
   }
 }
 
 export async function updateUserPreferences(
   uid: string,
-  updates: Partial<Pick<UserProfileRecord, 'displayName' | 'phone' | 'country' | 'language' | 'currency'>>,
+  patch: Partial<Pick<UserProfileRecord, 'displayName' | 'phone' | 'country' | 'language' | 'currency'>>,
 ): Promise<void> {
-  const path = `users/${uid}`;
   try {
-    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (updates.displayName !== undefined) payload.displayName = updates.displayName.trim().slice(0, 100);
-    if (updates.phone !== undefined) payload.phone = updates.phone.trim().slice(0, 32);
-    if (updates.country !== undefined) payload.country = updates.country.trim().slice(0, 80);
-    if (updates.language !== undefined) payload.language = updates.language;
-    if (updates.currency !== undefined) payload.currency = updates.currency;
-    await updateDoc(doc(db, 'users', uid), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (patch.displayName !== undefined) clean.displayName = clampStr(patch.displayName, 80);
+    if (patch.phone !== undefined) clean.phone = clampStr(patch.phone, 32);
+    if (patch.country !== undefined) clean.country = clampStr(patch.country, 80);
+    if (patch.language !== undefined) clean.language = patch.language;
+    if (patch.currency !== undefined) clean.currency = patch.currency;
+    await updateDoc(doc(db, 'users', uid), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
   }
 }
 
-// ---------- Site Settings (with fallback read from legacy platformSettings) ----------
+/* =========================================================================
+ * Site Settings (Public Read, Super Admin Write)
+ * ========================================================================= */
 export async function fetchPublicSettings(): Promise<SiteSettingsRecord | null> {
   try {
-    const siteSnap = await getDoc(doc(db, 'siteSettings', 'public_config'));
-    if (siteSnap.exists()) return siteSnap.data() as SiteSettingsRecord;
-    const legacySnap = await getDoc(doc(db, 'platformSettings', 'public_config'));
-    if (legacySnap.exists()) return legacySnap.data() as SiteSettingsRecord;
+    const snap = await getDoc(doc(db, 'siteSettings', 'public'));
+    if (snap.exists()) return snap.data() as SiteSettingsRecord;
+    const legacy = await getDoc(doc(db, 'settings', 'platform')).catch(() => null);
+    if (legacy?.exists()) return legacy.data() as SiteSettingsRecord;
     return null;
-  } catch (error) {
-    console.warn('Could not read public site settings:', error);
+  } catch {
     return null;
   }
 }
 
 export async function saveSiteSettings(
   actorId: string,
-  settings: Omit<SiteSettingsRecord, 'updatedAt'>,
+  settings: Partial<SiteSettingsRecord>,
+  actorEmail?: string,
 ): Promise<void> {
-  const path = 'siteSettings/public_config';
   try {
-    const payload: Record<string, unknown> = {
-      siteName: (settings.siteName ?? 'BX MOBILE ZONE').trim().slice(0, 80),
-      logoUrl: (settings.logoUrl ?? '').trim().slice(0, 400),
-      faviconUrl: (settings.faviconUrl ?? '').trim().slice(0, 400),
-      supportEmail: (settings.supportEmail ?? '').trim().slice(0, 120),
-      supportPhone: (settings.supportPhone ?? '').trim().slice(0, 40),
-      defaultCurrency: settings.defaultCurrency,
-      defaultLanguage: settings.defaultLanguage,
-      commissionPercent: Math.max(0, Math.min(40, Number(settings.commissionPercent))),
-      heroTitleEn: (settings.heroTitleEn ?? '').trim().slice(0, 160),
-      heroTitleBn: (settings.heroTitleBn ?? '').trim().slice(0, 200),
-      announcementEn: (settings.announcementEn ?? '').trim().slice(0, 260),
-      announcementBn: (settings.announcementBn ?? '').trim().slice(0, 300),
-      seoDescription: (settings.seoDescription ?? '').trim().slice(0, 300),
+    const ref = doc(db, 'siteSettings', 'public');
+    const clean: Record<string, unknown> = {
+      siteName: clampStr(settings.siteName || 'BX MOBILE ZONE', 80),
+      supportEmail: clampStr(settings.supportEmail, 120),
+      supportPhone: clampStr(settings.supportPhone, 40),
+      defaultCurrency: settings.defaultCurrency || 'BDT',
+      defaultLanguage: settings.defaultLanguage || 'en',
+      shippingFlatBdt: Math.max(0, Math.round(Number(settings.shippingFlatBdt ?? 0))),
+      taxPercent: Math.min(50, Math.max(0, Number(settings.taxPercent ?? 0))),
+      enableExchangeConversion: Boolean(settings.enableExchangeConversion),
+      verifiedRatesFromBdt: settings.verifiedRatesFromBdt ?? {},
+      heroEyebrowEn: clampStr(settings.heroEyebrowEn, 120),
+      heroEyebrowBn: clampStr(settings.heroEyebrowBn, 120),
+      heroTitleEn: clampStr(settings.heroTitleEn, 160),
+      heroTitleBn: clampStr(settings.heroTitleBn, 160),
+      heroSubtitleEn: clampStr(settings.heroSubtitleEn, 320),
+      heroSubtitleBn: clampStr(settings.heroSubtitleBn, 320),
+      announcementEn: clampStr(settings.announcementEn, 220),
+      announcementBn: clampStr(settings.announcementBn, 220),
+      aboutEn: clampStr(settings.aboutEn, 1500),
+      aboutBn: clampStr(settings.aboutBn, 1500),
+      seoDescription: clampStr(settings.seoDescription, 280),
       paymentMode: 'sandbox',
       updatedAt: serverTimestamp(),
     };
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'siteSettings', 'public_config'), payload);
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: 'UPDATE_SITE_SETTINGS',
-      targetType: 'siteSettings',
-      targetId: 'public_config',
-      summary: 'Updated site branding, currency, commission, and sandbox config.',
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    if (settings.logoUrl) clean.logoUrl = clampStr(settings.logoUrl, 400);
+    await setDoc(ref, clean, { merge: true });
+    await writeAuditLog(actorId, 'settings_updated', 'siteSettings', 'public', 'Updated website settings', actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'siteSettings/public');
   }
 }
 
-export const savePlatformSettings = (settings: Omit<SiteSettingsRecord, 'updatedAt'>) =>
-  saveSiteSettings('admin', settings);
-
-// ---------- Categories & Subcategories ----------
+/* =========================================================================
+ * Categories & Subcategories
+ * ========================================================================= */
 export async function fetchCategories(): Promise<CategoryRecord[]> {
   try {
-    const q = query(collection(db, 'categories'), where('active', '==', true), limit(50));
-    const snap = await getDocs(q);
+    const snap = await getDocs(query(collection(db, 'categories'), where('active', '==', true), limit(100)));
     if (snap.empty) {
       return CATALOG_TREE.map(({ subcategories: _s, gradientClass: _g, ...cat }) => cat);
     }
     return snap.docs
-      .map((d) => ({ ...(d.data() as CategoryRecord), id: d.id }))
-      .sort((a, b) => a.order - b.order);
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
+      .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
   } catch {
     return CATALOG_TREE.map(({ subcategories: _s, gradientClass: _g, ...cat }) => cat);
   }
@@ -245,23 +313,22 @@ export async function fetchCategories(): Promise<CategoryRecord[]> {
 
 export async function fetchAllCategoriesAdmin(): Promise<CategoryRecord[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'categories'), limit(100)));
+    const snap = await getDocs(query(collection(db, 'categories'), limit(200)));
     return snap.docs
-      .map((d) => ({ ...(d.data() as CategoryRecord), id: d.id }))
-      .sort((a, b) => a.order - b.order);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'categories');
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
+      .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'categories');
   }
 }
 
 export async function fetchSubcategories(): Promise<SubcategoryRecord[]> {
   try {
-    const q = query(collection(db, 'subcategories'), where('published', '==', true), limit(250));
-    const snap = await getDocs(q);
+    const snap = await getDocs(query(collection(db, 'subcategories'), where('published', '==', true), limit(400)));
     if (snap.empty) return FLAT_DEFAULT_SUBCATEGORIES;
     return snap.docs
-      .map((d) => ({ ...(d.data() as SubcategoryRecord), id: d.id }))
-      .sort((a, b) => a.order - b.order);
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SubcategoryRecord, 'id'>) }))
+      .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
   } catch {
     return FLAT_DEFAULT_SUBCATEGORIES;
   }
@@ -269,30 +336,28 @@ export async function fetchSubcategories(): Promise<SubcategoryRecord[]> {
 
 export async function fetchAllSubcategoriesAdmin(): Promise<SubcategoryRecord[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'subcategories'), limit(300)));
+    const snap = await getDocs(query(collection(db, 'subcategories'), limit(500)));
     return snap.docs
-      .map((d) => ({ ...(d.data() as SubcategoryRecord), id: d.id }))
-      .sort((a, b) => a.order - b.order);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'subcategories');
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SubcategoryRecord, 'id'>) }))
+      .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'subcategories');
   }
 }
 
-export async function initializeCategoryTree(actorId: string): Promise<void> {
+export async function initializeCategoryTree(actorId: string, actorEmail?: string): Promise<void> {
   try {
     const batch = writeBatch(db);
     for (const cat of CATALOG_TREE) {
       batch.set(
         doc(db, 'categories', cat.id),
         {
-          id: cat.id,
           slug: cat.slug,
           nameEn: cat.nameEn,
           nameBn: cat.nameBn,
           descriptionEn: cat.descriptionEn,
           descriptionBn: cat.descriptionBn,
-          icon: cat.icon ?? 'Folder',
-          imageUrl: cat.imageUrl ?? '',
+          icon: cat.icon ?? 'Package',
           order: cat.order,
           published: true,
           active: true,
@@ -307,8 +372,8 @@ export async function initializeCategoryTree(actorId: string): Promise<void> {
         batch.set(
           doc(db, 'subcategories', sub.id),
           {
-            id: sub.id,
             categoryId: cat.id,
+            slug: sub.id,
             nameEn: sub.nameEn,
             nameBn: sub.nameBn,
             descriptionEn: sub.descriptionEn ?? '',
@@ -322,31 +387,17 @@ export async function initializeCategoryTree(actorId: string): Promise<void> {
         );
       });
     }
-    batch.set(
-      doc(db, 'siteSettings', 'public_config'),
-      {
-        siteName: 'BX MOBILE ZONE',
-        defaultCurrency: 'BDT',
-        defaultLanguage: 'en',
-        commissionPercent: 10,
-        announcementEn: 'Payments operate in Sandbox Mode — no real charges are processed.',
-        announcementBn: 'বর্তমানে পেমেন্ট স্যান্ডবক্স / টেস্ট মোডে চলে — কোনো আসল চার্জ কাটা হয় না।',
-        paymentMode: 'sandbox',
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: 'INIT_13_CATEGORY_TREE',
-      targetType: 'categories',
-      targetId: 'catalog_tree',
-      summary: `Initialized ${CATALOG_TREE.length} main categories and ${FLAT_DEFAULT_SUBCATEGORIES.length} subcategories (no fake products seeded).`,
-      createdAt: serverTimestamp(),
-    });
     await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'categories');
+    await writeAuditLog(
+      actorId,
+      'category_tree_initialized',
+      'categories',
+      'all',
+      `Initialized ${CATALOG_TREE.length} categories and ${FLAT_DEFAULT_SUBCATEGORIES.length} subcategories`,
+      actorEmail,
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'categories');
   }
 }
 
@@ -355,160 +406,118 @@ export async function adminUpsertCategory(
   input: {
     id?: string;
     nameEn: string;
-    nameBn: string;
-    descriptionEn: string;
-    descriptionBn: string;
+    nameBn?: string;
+    descriptionEn?: string;
+    descriptionBn?: string;
     icon?: string;
-    imageUrl?: string;
-    order: number;
-    active: boolean;
+    order?: number;
+    active?: boolean;
+    provenance?: CategoryRecord['provenance'];
   },
+  actorEmail?: string,
 ): Promise<string> {
-  const slug = slugify(input.id || input.nameEn);
-  const id = sanitizeId(slug);
+  const id = input.id ? safeId(input.id) : safeId(input.nameEn);
   try {
-    const batch = writeBatch(db);
-    batch.set(
+    await setDoc(
       doc(db, 'categories', id),
       {
-        id,
-        slug,
-        nameEn: input.nameEn.trim().slice(0, 120),
-        nameBn: (input.nameBn.trim() || input.nameEn.trim()).slice(0, 160),
-        descriptionEn: input.descriptionEn.trim().slice(0, 500),
-        descriptionBn: input.descriptionBn.trim().slice(0, 600),
-        icon: (input.icon ?? 'Folder').trim().slice(0, 60),
-        imageUrl: (input.imageUrl ?? '').trim().slice(0, 500),
-        order: Math.max(1, Math.round(input.order)),
-        published: input.active,
-        active: input.active,
+        slug: id,
+        nameEn: clampStr(input.nameEn, 100),
+        nameBn: clampStr(input.nameBn || input.nameEn, 120),
+        descriptionEn: clampStr(input.descriptionEn, 320),
+        descriptionBn: clampStr(input.descriptionBn, 320),
+        icon: clampStr(input.icon || 'Package', 40),
+        order: Number(input.order ?? 99),
+        published: input.active ?? true,
+        active: input.active ?? true,
+        provenance: input.provenance || 'custom',
         updatedBy: actorId,
-        ...(input.id ? {} : { createdBy: actorId, createdAt: serverTimestamp() }),
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
       { merge: true },
     );
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: input.id ? 'UPDATE_CATEGORY' : 'CREATE_CATEGORY',
-      targetType: 'category',
-      targetId: id,
-      summary: `${input.id ? 'Updated' : 'Created'} category "${input.nameEn}"`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
+    await writeAuditLog(actorId, 'category_saved', 'categories', id, `Saved category ${input.nameEn}`, actorEmail);
     return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `categories/${id}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `categories/${id}`);
   }
 }
 
-export async function adminDeleteCategory(actorId: string, categoryId: string): Promise<void> {
+export async function adminDeleteCategory(actorId: string, categoryId: string, actorEmail?: string): Promise<void> {
   try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'categories', categoryId));
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: 'DELETE_CATEGORY',
-      targetType: 'category',
-      targetId: categoryId,
-      summary: `Deleted category ${categoryId}`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `categories/${categoryId}`);
+    await deleteDoc(doc(db, 'categories', categoryId));
+    await writeAuditLog(actorId, 'category_deleted', 'categories', categoryId, `Deleted category ${categoryId}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `categories/${categoryId}`);
   }
 }
 
 export async function adminUpsertSubcategory(
   actorId: string,
-  input: {
-    id?: string;
-    categoryId: string;
-    nameEn: string;
-    nameBn?: string;
-    descriptionEn?: string;
-    order: number;
-    published: boolean;
-  },
+  input: { id?: string; categoryId: string; parentId?: string; nameEn: string; nameBn?: string; order?: number; published?: boolean },
+  actorEmail?: string,
 ): Promise<string> {
-  const id = sanitizeId(input.id || slugify(`${input.categoryId}-${input.nameEn}`));
+  const id = input.id ? safeId(input.id) : safeId(`${input.categoryId}-${input.nameEn}`);
   try {
-    const batch = writeBatch(db);
-    batch.set(
+    await setDoc(
       doc(db, 'subcategories', id),
       {
-        id,
-        categoryId: sanitizeId(input.categoryId),
-        nameEn: input.nameEn.trim().slice(0, 120),
-        nameBn: (input.nameBn ?? '').trim().slice(0, 160),
-        descriptionEn: (input.descriptionEn ?? '').trim().slice(0, 400),
-        order: Math.max(1, Math.round(input.order)),
-        published: input.published,
-        ...(input.id ? {} : { createdAt: serverTimestamp() }),
+        categoryId: input.categoryId,
+        parentId: input.parentId || '',
+        slug: id,
+        nameEn: clampStr(input.nameEn, 100),
+        nameBn: clampStr(input.nameBn || input.nameEn, 120),
+        order: Number(input.order ?? 99),
+        published: input.published ?? true,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
       { merge: true },
     );
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: input.id ? 'UPDATE_SUBCATEGORY' : 'CREATE_SUBCATEGORY',
-      targetType: 'subcategory',
-      targetId: id,
-      summary: `${input.id ? 'Updated' : 'Created'} subcategory "${input.nameEn}"`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
+    await writeAuditLog(actorId, 'subcategory_saved', 'subcategories', id, `Saved subcategory ${input.nameEn}`, actorEmail);
     return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `subcategories/${id}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `subcategories/${id}`);
   }
 }
 
-export async function adminDeleteSubcategory(actorId: string, subcategoryId: string): Promise<void> {
+export async function adminDeleteSubcategory(actorId: string, subcategoryId: string, actorEmail?: string): Promise<void> {
   try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'subcategories', subcategoryId));
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: 'DELETE_SUBCATEGORY',
-      targetType: 'subcategory',
-      targetId: subcategoryId,
-      summary: `Deleted subcategory ${subcategoryId}`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `subcategories/${subcategoryId}`);
+    await deleteDoc(doc(db, 'subcategories', subcategoryId));
+    await writeAuditLog(actorId, 'subcategory_deleted', 'subcategories', subcategoryId, `Deleted subcategory ${subcategoryId}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `subcategories/${subcategoryId}`);
   }
 }
 
-// ---------- Products (Physical, Digital, Rental, License, Credit, Firmware) ----------
+/* =========================================================================
+ * Products & Inventory
+ * ========================================================================= */
 export async function fetchPublishedProducts(categoryId?: string): Promise<ProductRecord[]> {
   try {
     const q = categoryId
-      ? query(
-          collection(db, 'products'),
-          where('published', '==', true),
-          where('categoryId', '==', categoryId),
-          limit(100),
-        )
-      : query(collection(db, 'products'), where('published', '==', true), limit(120));
+      ? query(collection(db, 'products'), where('published', '==', true), where('categoryId', '==', categoryId), limit(120))
+      : query(collection(db, 'products'), where('published', '==', true), limit(160));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductRecord, 'id'>) }));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductRecord, 'id'>) })));
   } catch {
     return [];
   }
 }
 
-export async function fetchProductById(productId: string): Promise<ProductRecord | null> {
+export async function fetchProductByIdOrSlug(idOrSlug: string): Promise<ProductRecord | null> {
   try {
-    const snap = await getDoc(doc(db, 'products', productId));
-    if (!snap.exists()) return null;
-    return { id: snap.id, ...(snap.data() as Omit<ProductRecord, 'id'>) };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `products/${productId}`);
+    const direct = await getDoc(doc(db, 'products', idOrSlug));
+    if (direct.exists()) return { id: direct.id, ...(direct.data() as Omit<ProductRecord, 'id'>) };
+    const bySlug = await getDocs(query(collection(db, 'products'), where('slug', '==', idOrSlug), limit(1)));
+    if (!bySlug.empty) {
+      const hit = bySlug.docs[0];
+      return { id: hit.id, ...(hit.data() as Omit<ProductRecord, 'id'>) };
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -527,6 +536,7 @@ export async function adminUpsertProduct(
     brand?: string;
     sku?: string;
     priceBdt: number;
+    salePriceBdt?: number;
     discountPercent?: number;
     stock?: number;
     lowStockThreshold?: number;
@@ -535,239 +545,322 @@ export async function adminUpsertProduct(
     imageUrls?: string[];
     variants?: ProductVariantOption[];
     rentalDurations?: RentalDurationOption[];
-    providerId?: string;
-    providerName?: string;
+    tags?: string[];
+    seoTitle?: string;
+    seoDescription?: string;
     status: ProductStatus;
-    published: boolean;
     featured?: boolean;
   },
+  actorEmail?: string,
 ): Promise<string> {
-  const ref = input.id ? doc(db, 'products', input.id) : doc(collection(db, 'products'));
-  const cleanImages = (input.imageUrls ?? [])
-    .map((u) => u.trim())
-    .filter((u) => u.length > 0)
-    .slice(0, 8);
-  const payload: Record<string, unknown> = {
-    titleEn: input.titleEn.trim().slice(0, 140),
-    titleBn: (input.titleBn ?? '').trim().slice(0, 160),
-    descriptionEn: input.descriptionEn.trim().slice(0, 2000),
-    descriptionBn: (input.descriptionBn ?? '').trim().slice(0, 2200),
-    categoryId: sanitizeId(input.categoryId),
-    subcategoryId: input.subcategoryId ? sanitizeId(input.subcategoryId) : '',
-    subcategoryName: (input.subcategoryName ?? '').trim().slice(0, 120),
-    itemType: input.itemType,
-    brand: (input.brand ?? '').trim().slice(0, 80),
-    sku: (input.sku ?? '').trim().slice(0, 64),
-    priceBdt: Math.max(0, Math.min(50000000, Number(input.priceBdt))),
-    discountPercent: Math.max(0, Math.min(95, Number(input.discountPercent ?? 0))),
-    stock: Math.max(0, Math.round(Number(input.stock ?? 0))),
-    lowStockThreshold: Math.max(0, Math.round(Number(input.lowStockThreshold ?? 5))),
-    availability: input.availability,
-    deliveryEstimate: (input.deliveryEstimate ?? 'Instant - 24h').trim().slice(0, 80),
-    imageUrls: cleanImages,
-    variants: (input.variants ?? []).slice(0, 12),
-    rentalDurations: (input.rentalDurations ?? []).slice(0, 8),
-    providerId: input.providerId ? sanitizeId(input.providerId) : 'bx_official',
-    providerName: (input.providerName ?? 'BX MOBILE ZONE').trim().slice(0, 100),
-    status: input.status,
-    published: input.published && input.status === 'published',
-    featured: Boolean(input.featured),
-    updatedBy: actorId,
-    updatedAt: serverTimestamp(),
-  };
-  if (!input.id) {
-    payload.createdBy = actorId;
-    payload.createdAt = serverTimestamp();
-  }
+  const id = input.id ? safeId(input.id) : safeId(`${input.titleEn}-${Date.now().toString(36).slice(-4)}`);
+  const published = input.status === 'published';
+  const stockNum = typeof input.stock === 'number' ? Math.max(0, Math.round(input.stock)) : undefined;
+  const lowThreshold = typeof input.lowStockThreshold === 'number' ? Math.max(0, Math.round(input.lowStockThreshold)) : 5;
   try {
-    const batch = writeBatch(db);
-    if (input.id) {
-      batch.update(ref, payload);
-    } else {
-      batch.set(ref, payload);
+    const payload: Record<string, unknown> = {
+      slug: id,
+      titleEn: clampStr(input.titleEn, 140),
+      titleBn: clampStr(input.titleBn, 160),
+      descriptionEn: clampStr(input.descriptionEn, 3000),
+      descriptionBn: clampStr(input.descriptionBn, 3000),
+      categoryId: input.categoryId,
+      subcategoryId: clampStr(input.subcategoryId, 80),
+      subcategoryName: clampStr(input.subcategoryName, 100),
+      itemType: input.itemType,
+      brand: clampStr(input.brand, 80),
+      sku: clampStr(input.sku, 60),
+      priceBdt: Math.max(0, Math.round(Number(input.priceBdt || 0))),
+      discountPercent: Math.min(90, Math.max(0, Number(input.discountPercent || 0))),
+      currency: 'BDT',
+      availability: input.availability,
+      deliveryEstimate: clampStr(input.deliveryEstimate, 100),
+      imageUrls: (input.imageUrls ?? []).filter((u) => /^https?:\/\//i.test(u) || u.startsWith('/')).slice(0, 8),
+      variants: input.variants ?? [],
+      rentalDurations: input.rentalDurations ?? [],
+      tags: (input.tags ?? []).map((t) => clampStr(t, 40)).filter(Boolean).slice(0, 16),
+      seoTitle: clampStr(input.seoTitle, 140),
+      seoDescription: clampStr(input.seoDescription, 280),
+      status: input.status,
+      published,
+      featured: Boolean(input.featured),
+      lowStockThreshold: lowThreshold,
+      updatedBy: actorId,
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof input.salePriceBdt === 'number' && input.salePriceBdt > 0) {
+      payload.salePriceBdt = Math.round(input.salePriceBdt);
     }
-    batch.set(doc(collection(db, 'auditLogs')), {
+    if (stockNum !== undefined) {
+      payload.stock = stockNum;
+    }
+    if (!input.id) {
+      payload.createdBy = actorId;
+      payload.createdAt = serverTimestamp();
+    }
+    await setDoc(doc(db, 'products', id), payload, { merge: true });
+
+    if (stockNum !== undefined) {
+      await setDoc(
+        doc(db, 'inventory', id),
+        {
+          productId: id,
+          productTitle: clampStr(input.titleEn, 140),
+          sku: clampStr(input.sku, 60),
+          quantity: stockNum,
+          lowStockThreshold: lowThreshold,
+          status: stockNum <= 0 ? 'out_of_stock' : input.availability,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+
+    await writeAuditLog(
       actorId,
-      action: input.id ? 'UPDATE_PRODUCT' : 'CREATE_PRODUCT',
-      targetType: 'product',
-      targetId: ref.id,
-      summary: `${input.id ? 'Updated' : 'Created'} product "${input.titleEn}" (${input.status})`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-    return ref.id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `products/${ref.id}`);
+      input.id ? 'product_updated' : 'product_created',
+      'products',
+      id,
+      `${input.id ? 'Updated' : 'Created'} product: ${input.titleEn}`,
+      actorEmail,
+    );
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `products/${id}`);
   }
 }
 
-export async function adminDeleteProduct(actorId: string, productId: string): Promise<void> {
+export async function adminDeleteProduct(actorId: string, productId: string, actorEmail?: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'products', productId));
+    await deleteDoc(doc(db, 'inventory', productId)).catch(() => {});
+    await writeAuditLog(actorId, 'product_deleted', 'products', productId, `Deleted product ${productId}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `products/${productId}`);
+  }
+}
+
+export async function adminAdjustInventory(
+  actorId: string,
+  productId: string,
+  productTitle: string,
+  sku: string | undefined,
+  quantity: number,
+  lowStockThreshold: number,
+  note?: string,
+  actorEmail?: string,
+): Promise<void> {
+  const safeQty = Math.max(0, Math.round(quantity));
+  const availability: AvailabilityStatus = safeQty <= 0 ? 'out_of_stock' : 'in_stock';
   try {
     const batch = writeBatch(db);
-    batch.delete(doc(db, 'products', productId));
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: 'DELETE_PRODUCT',
-      targetType: 'product',
-      targetId: productId,
-      summary: `Deleted product ${productId}`,
-      createdAt: serverTimestamp(),
+    batch.update(doc(db, 'products', productId), {
+      stock: safeQty,
+      lowStockThreshold: Math.max(0, Math.round(lowStockThreshold)),
+      availability,
+      updatedBy: actorId,
+      updatedAt: serverTimestamp(),
     });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
-  }
-}
-
-// ---------- Services ----------
-export async function fetchApprovedServices(category?: CategoryId): Promise<ServiceRecord[]> {
-  const path = 'services';
-  try {
-    const q = category
-      ? query(
-          collection(db, path),
-          where('status', '==', 'approved'),
-          where('categoryId', '==', category),
-          limit(80),
-        )
-      : query(collection(db, path), where('status', '==', 'approved'), limit(80));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ServiceRecord, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function fetchServiceById(serviceId: string): Promise<ServiceRecord | null> {
-  const path = `services/${serviceId}`;
-  try {
-    const snap = await getDoc(doc(db, 'services', serviceId));
-    if (!snap.exists()) return null;
-    return { id: snap.id, ...(snap.data() as Omit<ServiceRecord, 'id'>) };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export async function fetchVerifiedProviders(): Promise<PublicProviderRecord[]> {
-  const path = 'providers';
-  try {
-    const q = query(collection(db, path), where('verified', '==', true), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PublicProviderRecord, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function fetchProviderById(providerId: string): Promise<PublicProviderRecord | null> {
-  const path = `providers/${providerId}`;
-  try {
-    const snap = await getDoc(doc(db, 'providers', providerId));
-    if (!snap.exists()) return null;
-    return { id: snap.id, ...(snap.data() as Omit<PublicProviderRecord, 'id'>) };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export async function fetchServiceReviews(serviceId: string): Promise<ReviewRecord[]> {
-  try {
-    const q = query(
-      collection(db, 'reviews'),
-      where('serviceId', '==', serviceId),
-      where('rating', '>=', 1),
-      limit(30),
+    batch.set(
+      doc(db, 'inventory', productId),
+      {
+        productId,
+        productTitle: clampStr(productTitle, 140),
+        sku: clampStr(sku, 60),
+        quantity: safeQty,
+        lowStockThreshold: Math.max(0, Math.round(lowStockThreshold)),
+        status: availability,
+        note: clampStr(note, 200),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
     );
+    await batch.commit();
+    await writeAuditLog(actorId, 'inventory_adjusted', 'inventory', productId, `Stock set to ${safeQty} for ${productTitle}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `inventory/${productId}`);
+  }
+}
+
+/* =========================================================================
+ * Services (Direct Single-Owner — NO Provider Assignment)
+ * ========================================================================= */
+export async function fetchPublishedServices(categoryId?: string): Promise<ServiceRecord[]> {
+  try {
+    const q = categoryId
+      ? query(collection(db, 'services'), where('status', '==', 'published'), where('categoryId', '==', categoryId), limit(100))
+      : query(collection(db, 'services'), where('status', '==', 'published'), limit(140));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReviewRecord, 'id'>) }));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ServiceRecord, 'id'>) })));
   } catch {
     return [];
   }
 }
 
-export async function seedMarketplaceCatalog(actorId: string): Promise<void> {
-  const path = 'categories';
+export async function fetchServiceByIdOrSlug(idOrSlug: string): Promise<ServiceRecord | null> {
   try {
-    const batch = writeBatch(db);
-    for (const cat of STRICT_CATEGORIES) {
-      batch.set(doc(db, 'categories', cat.id), {
-        id: cat.id,
-        slug: cat.slug,
-        nameEn: cat.nameEn,
-        nameBn: cat.nameBn,
-        descriptionEn: cat.descriptionEn,
-        descriptionBn: cat.descriptionBn,
-        order: cat.order,
-        imageUrl: cat.imageUrl ?? '',
-        active: true,
-        published: true,
-      });
+    const direct = await getDoc(doc(db, 'services', idOrSlug));
+    if (direct.exists()) return { id: direct.id, ...(direct.data() as Omit<ServiceRecord, 'id'>) };
+    const bySlug = await getDocs(query(collection(db, 'services'), where('slug', '==', idOrSlug), limit(1)));
+    if (!bySlug.empty) {
+      const hit = bySlug.docs[0];
+      return { id: hit.id, ...(hit.data() as Omit<ServiceRecord, 'id'>) };
     }
-    for (const prov of DEMO_PROVIDERS_SEED) {
-      batch.set(doc(db, 'providers', prov.id), {
-        ownerId: prov.ownerId,
-        businessName: prov.businessName,
-        headline: prov.headline ?? '',
-        bio: prov.bio ?? '',
-        country: prov.country,
-        city: prov.city ?? '',
-        categories: prov.categories,
-        skills: prov.skills ?? [],
-        verified: true,
-        ratingAvg: prov.ratingAvg ?? 0,
-        ratingCount: prov.ratingCount ?? 0,
-        completedJobs: prov.completedJobs ?? 0,
-        responseTime: prov.responseTime ?? 'Under 1 hour',
-        available: true,
-        isDemo: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    for (const svc of DEMO_SERVICES_SEED) {
-      batch.set(doc(db, 'services', svc.id), {
-        providerId: svc.providerId,
-        providerName: svc.providerName,
-        categoryId: svc.categoryId,
-        subcategory: svc.subcategory,
-        titleEn: svc.titleEn,
-        titleBn: svc.titleBn ?? '',
-        descriptionEn: svc.descriptionEn,
-        descriptionBn: svc.descriptionBn ?? '',
-        basePriceBdt: svc.basePriceBdt,
-        deliveryDays: svc.deliveryDays,
-        serviceMode: svc.serviceMode,
-        country: svc.country ?? 'Bangladesh',
-        imageUrl: svc.imageUrl ?? '',
-        ratingAvg: svc.ratingAvg ?? 0,
-        ratingCount: svc.ratingCount ?? 0,
-        status: 'approved',
-        isDemo: true,
-        packages: svc.packages ?? [],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: 'SEED_DEMO_CATALOG',
-      targetType: 'catalog',
-      targetId: 'legacy_seed',
-      summary: 'Initialized legacy demo services.',
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    return null;
+  } catch {
+    return null;
   }
 }
 
-// ---------- Wishlist ----------
+export async function adminUpsertService(
+  actorId: string,
+  input: {
+    id?: string;
+    titleEn: string;
+    titleBn?: string;
+    descriptionEn: string;
+    descriptionBn?: string;
+    instructions?: string;
+    requirements?: string;
+    categoryId: string;
+    subcategory: string;
+    basePriceBdt: number;
+    deliveryDays: number;
+    durationLabel?: string;
+    serviceMode: ServiceMode;
+    availability?: AvailabilityStatus;
+    imageUrl?: string;
+    status: ServiceStatus;
+    featured?: boolean;
+    packages?: ServicePackage[];
+  },
+  actorEmail?: string,
+): Promise<string> {
+  const id = input.id ? safeId(input.id) : safeId(`svc-${input.titleEn}-${Date.now().toString(36).slice(-4)}`);
+  try {
+    const payload: Record<string, unknown> = {
+      slug: id,
+      titleEn: clampStr(input.titleEn, 140),
+      titleBn: clampStr(input.titleBn, 160),
+      descriptionEn: clampStr(input.descriptionEn, 3000),
+      descriptionBn: clampStr(input.descriptionBn, 3000),
+      instructions: clampStr(input.instructions, 1200),
+      requirements: clampStr(input.requirements, 1200),
+      categoryId: input.categoryId,
+      subcategory: clampStr(input.subcategory, 100),
+      basePriceBdt: Math.max(0, Math.round(Number(input.basePriceBdt || 0))),
+      deliveryDays: Math.max(1, Math.round(Number(input.deliveryDays || 1))),
+      durationLabel: clampStr(input.durationLabel, 80),
+      serviceMode: input.serviceMode,
+      availability: input.availability || 'on_demand',
+      imageUrl: input.imageUrl && (/^https?:\/\//i.test(input.imageUrl) || input.imageUrl.startsWith('/')) ? clampStr(input.imageUrl, 400) : '',
+      status: input.status,
+      featured: Boolean(input.featured),
+      packages: input.packages ?? [],
+      updatedBy: actorId,
+      updatedAt: serverTimestamp(),
+    };
+    if (!input.id) {
+      payload.createdBy = actorId;
+      payload.createdAt = serverTimestamp();
+    }
+    await setDoc(doc(db, 'services', id), payload, { merge: true });
+    await writeAuditLog(
+      actorId,
+      input.id ? 'service_updated' : 'service_created',
+      'services',
+      id,
+      `${input.id ? 'Updated' : 'Created'} service: ${input.titleEn}`,
+      actorEmail,
+    );
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `services/${id}`);
+  }
+}
+
+export async function adminDeleteService(actorId: string, serviceId: string, actorEmail?: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'services', serviceId));
+    await writeAuditLog(actorId, 'service_deleted', 'services', serviceId, `Deleted service ${serviceId}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `services/${serviceId}`);
+  }
+}
+
+/* =========================================================================
+ * Coupons
+ * ========================================================================= */
+export async function validateCouponCode(code: string, subtotalBdt: number): Promise<{ coupon: CouponRecord; discountBdt: number } | null> {
+  const normalized = code.trim().toUpperCase();
+  if (!normalized) return null;
+  try {
+    const snap = await getDoc(doc(db, 'coupons', normalized));
+    if (!snap.exists()) return null;
+    const coupon = { id: snap.id, ...(snap.data() as Omit<CouponRecord, 'id'>) };
+    if (!coupon.active) return null;
+    if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) return null;
+    if (coupon.maxUses && coupon.usedCount >= coupon.maxUses) return null;
+    if (coupon.minOrderBdt && subtotalBdt < coupon.minOrderBdt) return null;
+    const discountBdt =
+      coupon.discountType === 'percent'
+        ? Math.min(subtotalBdt, Math.round((subtotalBdt * coupon.discountValue) / 100))
+        : Math.min(subtotalBdt, Math.round(coupon.discountValue));
+    return { coupon, discountBdt };
+  } catch {
+    return null;
+  }
+}
+
+export async function adminUpsertCoupon(
+  actorId: string,
+  input: Omit<CouponRecord, 'id' | 'usedCount' | 'createdAt' | 'updatedAt'>,
+  actorEmail?: string,
+): Promise<string> {
+  const code = input.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
+  if (!code) throw new Error('Coupon code is required.');
+  try {
+    const existing = await getDoc(doc(db, 'coupons', code));
+    await setDoc(
+      doc(db, 'coupons', code),
+      {
+        code,
+        description: clampStr(input.description, 200),
+        discountType: input.discountType,
+        discountValue: Math.max(0, Number(input.discountValue)),
+        minOrderBdt: Math.max(0, Math.round(Number(input.minOrderBdt ?? 0))),
+        maxUses: Math.max(0, Math.round(Number(input.maxUses ?? 0))),
+        usedCount: existing.exists() ? Number(existing.data()?.usedCount ?? 0) : 0,
+        active: Boolean(input.active),
+        expiresAt: clampStr(input.expiresAt, 40),
+        createdAt: existing.exists() ? existing.data()?.createdAt ?? serverTimestamp() : serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    await writeAuditLog(actorId, 'coupon_saved', 'coupons', code, `Saved coupon ${code}`, actorEmail);
+    return code;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `coupons/${code}`);
+  }
+}
+
+export async function adminDeleteCoupon(actorId: string, code: string, actorEmail?: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'coupons', code));
+    await writeAuditLog(actorId, 'coupon_deleted', 'coupons', code, `Deleted coupon ${code}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `coupons/${code}`);
+  }
+}
+
+/* =========================================================================
+ * Wishlist, Addresses, Devices, Notifications
+ * ========================================================================= */
 export async function fetchUserWishlist(uid: string): Promise<WishlistItemRecord[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'wishlists', uid, 'items'), limit(80)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WishlistItemRecord, 'id'>) }));
+    const snap = await getDocs(query(collection(db, 'users', uid, 'wishlist'), limit(120)));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WishlistItemRecord, 'id'>) })));
   } catch {
     return [];
   }
@@ -775,235 +868,108 @@ export async function fetchUserWishlist(uid: string): Promise<WishlistItemRecord
 
 export async function addToWishlist(
   uid: string,
-  item: Omit<WishlistItemRecord, 'id' | 'ownerId' | 'createdAt'>,
+  item: { itemId: string; itemType: 'product' | 'service'; title: string; priceBdt: number; imageUrl?: string },
 ): Promise<void> {
-  const id = sanitizeId(`${item.itemType}_${item.itemId}`);
+  const docId = `${item.itemType}_${safeId(item.itemId)}`;
   try {
-    await setDoc(doc(db, 'wishlists', uid, 'items', id), {
+    await setDoc(doc(db, 'users', uid, 'wishlist', docId), {
       ownerId: uid,
-      itemId: sanitizeId(item.itemId),
+      itemId: item.itemId,
       itemType: item.itemType,
-      title: item.title.trim().slice(0, 160),
-      priceBdt: Math.max(0, Number(item.priceBdt)),
-      imageUrl: (item.imageUrl ?? '').trim().slice(0, 500),
+      title: clampStr(item.title, 140),
+      priceBdt: Math.max(0, Math.round(item.priceBdt)),
+      imageUrl: clampStr(item.imageUrl, 360),
       createdAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `wishlists/${uid}/items/${id}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${uid}/wishlist/${docId}`);
   }
 }
 
 export async function removeFromWishlist(uid: string, wishlistDocId: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'wishlists', uid, 'items', wishlistDocId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `wishlists/${uid}/items/${wishlistDocId}`);
+    await deleteDoc(doc(db, 'users', uid, 'wishlist', wishlistDocId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/wishlist/${wishlistDocId}`);
   }
 }
 
-// ---------- Provider Applications & Listings ----------
-export async function submitProviderApplication(
-  applicantId: string,
-  payload: {
-    businessName: string;
-    country: string;
-    city: string;
-    phone: string;
-    categories: CategoryId[];
-    skills: string[];
-    experienceYears: number;
-    bio: string;
-    verificationNote: string;
-  },
-): Promise<void> {
-  const path = `providerApplications/${applicantId}`;
-  try {
-    await setDoc(doc(db, 'providerApplications', applicantId), {
-      applicantId,
-      businessName: payload.businessName.trim().slice(0, 100),
-      country: payload.country.trim().slice(0, 80),
-      city: payload.city.trim().slice(0, 80),
-      phone: payload.phone.trim().slice(0, 32),
-      categories: payload.categories.slice(0, 13),
-      skills: payload.skills.slice(0, 16).map((s) => s.trim().slice(0, 60)),
-      experienceYears: Math.max(0, Math.min(60, Math.round(payload.experienceYears))),
-      bio: payload.bio.trim().slice(0, 800),
-      verificationNote: payload.verificationNote.trim().slice(0, 500),
-      status: 'pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function fetchMyProviderApplication(uid: string): Promise<ProviderApplicationRecord | null> {
-  try {
-    const snap = await getDoc(doc(db, 'providerApplications', uid));
-    return snap.exists()
-      ? ({ id: snap.id, ...(snap.data() as Omit<ProviderApplicationRecord, 'id'>) })
-      : null;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `providerApplications/${uid}`);
-  }
-}
-
-export async function fetchProviderServices(providerId: string): Promise<ServiceRecord[]> {
-  const path = 'services';
-  try {
-    const q = query(collection(db, path), where('providerId', '==', providerId), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ServiceRecord, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function createServiceListing(input: {
-  providerId: string;
-  providerName: string;
-  categoryId: CategoryId;
-  subcategory: string;
-  titleEn: string;
-  titleBn?: string;
-  descriptionEn: string;
-  descriptionBn?: string;
-  basePriceBdt: number;
-  deliveryDays: number;
-  serviceMode: ServiceMode;
-  country: string;
-  imageUrl?: string;
-  packages: ServicePackage[];
-  isAdmin?: boolean;
-}): Promise<string> {
-  const path = 'services';
-  try {
-    const ref = doc(collection(db, path));
-    await setDoc(ref, {
-      providerId: input.providerId,
-      providerName: input.providerName.trim().slice(0, 100),
-      categoryId: input.categoryId,
-      subcategory: input.subcategory.trim().slice(0, 100),
-      titleEn: input.titleEn.trim().slice(0, 140),
-      titleBn: (input.titleBn ?? '').trim().slice(0, 160),
-      descriptionEn: input.descriptionEn.trim().slice(0, 1600),
-      descriptionBn: (input.descriptionBn ?? '').trim().slice(0, 1800),
-      basePriceBdt: Math.max(100, Math.min(50000000, Number(input.basePriceBdt))),
-      deliveryDays: Math.max(1, Math.min(180, Math.round(input.deliveryDays))),
-      serviceMode: input.serviceMode,
-      country: input.country.trim().slice(0, 80),
-      imageUrl: (input.imageUrl ?? '').slice(0, 500),
-      ratingAvg: 0,
-      ratingCount: 0,
-      status: input.isAdmin ? 'approved' : 'pending',
-      isDemo: false,
-      packages: input.packages.slice(0, 4),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return ref.id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function updateProviderServiceStatus(
-  serviceId: string,
-  status: ServiceStatus,
-): Promise<void> {
-  const path = `services/${serviceId}`;
-  try {
-    await updateDoc(doc(db, 'services', serviceId), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-// ---------- Customer Addresses, Devices & Notifications ----------
 export async function fetchUserAddresses(uid: string): Promise<SavedAddressRecord[]> {
-  const path = `users/${uid}/addresses`;
   try {
-    const snap = await getDocs(query(collection(db, 'users', uid, 'addresses'), limit(20)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SavedAddressRecord, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+    const snap = await getDocs(query(collection(db, 'users', uid, 'addresses'), limit(50)));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SavedAddressRecord, 'id'>) })));
+  } catch {
+    return [];
   }
 }
 
 export async function addUserAddress(
   uid: string,
-  data: Omit<SavedAddressRecord, 'id' | 'ownerId' | 'createdAt'>,
+  addr: Omit<SavedAddressRecord, 'id' | 'ownerId' | 'createdAt'>,
 ): Promise<void> {
-  const path = `users/${uid}/addresses`;
   try {
     await addDoc(collection(db, 'users', uid, 'addresses'), {
       ownerId: uid,
-      label: data.label.trim().slice(0, 60),
-      country: data.country.trim().slice(0, 80),
-      city: data.city.trim().slice(0, 80),
-      street: data.street.trim().slice(0, 200),
-      postalCode: (data.postalCode ?? '').trim().slice(0, 24),
-      phone: (data.phone ?? '').trim().slice(0, 32),
+      label: clampStr(addr.label, 40),
+      country: clampStr(addr.country, 80),
+      city: clampStr(addr.city, 80),
+      street: clampStr(addr.street, 200),
+      postalCode: clampStr(addr.postalCode, 20),
+      phone: clampStr(addr.phone, 32),
       createdAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${uid}/addresses`);
   }
 }
 
 export async function deleteUserAddress(uid: string, addressId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'users', uid, 'addresses', addressId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/addresses/${addressId}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/addresses/${addressId}`);
   }
 }
 
 export async function fetchUserDevices(uid: string): Promise<SavedDeviceRecord[]> {
-  const path = `users/${uid}/devices`;
   try {
-    const snap = await getDocs(query(collection(db, 'users', uid, 'devices'), limit(20)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SavedDeviceRecord, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+    const snap = await getDocs(query(collection(db, 'users', uid, 'devices'), limit(50)));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SavedDeviceRecord, 'id'>) })));
+  } catch {
+    return [];
   }
 }
 
 export async function addUserDevice(
   uid: string,
-  data: Omit<SavedDeviceRecord, 'id' | 'ownerId' | 'createdAt'>,
+  dev: Omit<SavedDeviceRecord, 'id' | 'ownerId' | 'createdAt'>,
 ): Promise<void> {
-  const path = `users/${uid}/devices`;
   try {
     await addDoc(collection(db, 'users', uid, 'devices'), {
       ownerId: uid,
-      brand: data.brand.trim().slice(0, 60),
-      model: data.model.trim().slice(0, 80),
-      osVersion: (data.osVersion ?? '').trim().slice(0, 60),
-      notes: (data.notes ?? '').trim().slice(0, 300),
+      brand: clampStr(dev.brand, 60),
+      model: clampStr(dev.model, 80),
+      osVersion: clampStr(dev.osVersion, 40),
+      notes: clampStr(dev.notes, 240),
       createdAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${uid}/devices`);
   }
 }
 
 export async function deleteUserDevice(uid: string, deviceId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'users', uid, 'devices', deviceId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/devices/${deviceId}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/devices/${deviceId}`);
   }
 }
 
 export async function fetchUserNotifications(uid: string): Promise<NotificationRecord[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'users', uid, 'notifications'), limit(25)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationRecord, 'id'>) }));
+    const snap = await getDocs(query(collection(db, 'notifications'), where('userId', '==', uid), limit(60)));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationRecord, 'id'>) })));
   } catch {
     return [];
   }
@@ -1011,198 +977,285 @@ export async function fetchUserNotifications(uid: string): Promise<NotificationR
 
 export async function markNotificationRead(uid: string, notificationId: string): Promise<void> {
   try {
-    await updateDoc(doc(db, 'users', uid, 'notifications', notificationId), { read: true });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/notifications/${notificationId}`);
+    await updateDoc(doc(db, 'notifications', notificationId), { read: true, userId: uid });
+  } catch {
+    // Non-fatal
   }
 }
 
-// ---------- Orders, Immutable Snapshots, Payments & Refunds ----------
-export function generateOrderNumber(): string {
-  const code = Math.random().toString(36).slice(2, 8).toUpperCase();
-  const stamp = new Date().toISOString().slice(2, 10).replace(/-/g, '');
-  return `BXM-${stamp}-${code}`;
-}
-
-export async function createOrder(input: {
-  customerId: string;
-  customerName: string;
-  service: ServiceRecord;
-  packageName: string;
-  priceBdt: number;
-  commissionPercent: number;
-  currency: CurrencyCode;
-  displayAmount: number;
-  bookingDate: string;
-  deliveryEstimate: string;
-  customerNotes: string;
-  deviceInfo: string;
-  serviceAddress: string;
-  contactPhone: string;
-  paymentMethod: PaymentMethod;
-}): Promise<{ id: string; orderNumber: string }> {
-  return createMarketplaceOrder({
-    customerId: input.customerId,
-    customerName: input.customerName,
-    items: [
-      {
-        key: `${input.service.id}:${input.packageName}`,
-        itemId: input.service.id,
-        itemType: 'service',
-        title: input.service.titleEn,
-        categoryId: input.service.categoryId,
-        variantLabel: input.packageName,
-        unitPriceBdt: input.priceBdt,
-        quantity: 1,
-        imageUrl: input.service.imageUrl,
-        providerId: input.service.providerId,
-        providerName: input.service.providerName,
-      },
-    ],
-    commissionPercent: input.commissionPercent,
-    currency: input.currency,
-    displayAmount: input.displayAmount,
-    bookingDate: input.bookingDate,
-    deliveryEstimate: input.deliveryEstimate,
-    customerNotes: input.customerNotes,
-    deviceInfo: input.deviceInfo,
-    serviceAddress: input.serviceAddress,
-    contactPhone: input.contactPhone,
-    paymentMethod: input.paymentMethod,
-  });
-}
-
+/* =========================================================================
+ * Orders — Re-verified Prices & Atomic Stock Decrement
+ * ========================================================================= */
 export async function createMarketplaceOrder(input: {
   customerId: string;
   customerName: string;
+  customerEmail?: string;
   items: CartItem[];
-  commissionPercent: number;
+  couponCode?: string;
   currency: CurrencyCode;
-  displayAmount: number;
+  settings?: SiteSettingsRecord | null;
   bookingDate: string;
-  deliveryEstimate: string;
-  customerNotes: string;
-  deviceInfo: string;
-  serviceAddress: string;
-  contactPhone: string;
+  deliveryEstimate?: string;
+  customerNotes?: string;
+  deviceInfo?: string;
+  serviceAddress?: string;
+  contactPhone?: string;
   paymentMethod: PaymentMethod;
-}): Promise<{ id: string; orderNumber: string }> {
-  if (input.items.length === 0) throw new Error('Cart is empty');
+}): Promise<{ id: string; orderNumber: string; totalBdt: number }> {
+  if (!input.items.length) throw new Error('Cart is empty.');
+
+  // Re-fetch authoritative prices from Firestore instead of trusting cart/UI amounts!
+  let verifiedSubtotal = 0;
+  let hasPhysical = false;
+  const verifiedItems: Array<{
+    itemId: string;
+    itemType: ItemType;
+    title: string;
+    variantLabel?: string;
+    sku?: string;
+    categoryId: string;
+    unitPriceBdt: number;
+    quantity: number;
+    subtotalBdt: number;
+    stockRefId?: string;
+    currentStock?: number;
+  }> = [];
+
+  for (const item of input.items) {
+    const qty = Math.max(1, Math.min(99, Math.round(item.quantity)));
+    if (item.itemType === 'service') {
+      const svc = await fetchServiceByIdOrSlug(item.itemId);
+      if (!svc || svc.status !== 'published') {
+        throw new Error(`Service "${item.title}" is no longer available.`);
+      }
+      const pkg = svc.packages?.find((p) => p.name === item.variantLabel);
+      const unitPriceBdt = pkg ? Math.max(0, Math.round(pkg.priceBdt)) : Math.max(0, Math.round(svc.basePriceBdt));
+      const sub = unitPriceBdt * qty;
+      verifiedSubtotal += sub;
+      verifiedItems.push({
+        itemId: svc.id,
+        itemType: 'service',
+        title: svc.titleEn,
+        variantLabel: pkg?.name || item.variantLabel,
+        categoryId: svc.categoryId,
+        unitPriceBdt,
+        quantity: qty,
+        subtotalBdt: sub,
+      });
+    } else {
+      const prod = await fetchProductByIdOrSlug(item.itemId);
+      if (!prod || !prod.published || prod.availability === 'out_of_stock') {
+        throw new Error(`Product "${item.title}" is currently unavailable.`);
+      }
+      if (typeof prod.stock === 'number' && prod.stock < qty) {
+        throw new Error(`Insufficient stock for "${prod.titleEn}" (${prod.stock} left).`);
+      }
+      if (prod.itemType === 'physical') hasPhysical = true;
+      const { unitPriceBdt, sku } = computeEffectiveProductPrice(prod, item.variantLabel);
+      const sub = unitPriceBdt * qty;
+      verifiedSubtotal += sub;
+      verifiedItems.push({
+        itemId: prod.id,
+        itemType: prod.itemType,
+        title: prod.titleEn,
+        variantLabel: item.variantLabel,
+        sku,
+        categoryId: prod.categoryId,
+        unitPriceBdt,
+        quantity: qty,
+        subtotalBdt: sub,
+        stockRefId: typeof prod.stock === 'number' ? prod.id : undefined,
+        currentStock: prod.stock,
+      });
+    }
+  }
+
+  // Validate coupon against live Firestore document
+  let discountBdt = 0;
+  let appliedCouponCode = '';
+  if (input.couponCode && input.couponCode.trim()) {
+    const validated = await validateCouponCode(input.couponCode, verifiedSubtotal);
+    if (validated) {
+      discountBdt = validated.discountBdt;
+      appliedCouponCode = validated.coupon.code;
+    }
+  }
+
+  const shippingBdt = hasPhysical ? Math.max(0, Math.round(input.settings?.shippingFlatBdt ?? 0)) : 0;
+  const taxableBase = Math.max(0, verifiedSubtotal - discountBdt);
+  const taxPercent = Math.max(0, Math.min(50, Number(input.settings?.taxPercent ?? 0)));
+  const taxBdt = Math.round((taxableBase * taxPercent) / 100);
+  const totalBdt = Math.max(0, taxableBase + shippingBdt + taxBdt);
+
   const orderNumber = generateOrderNumber();
-  const orderId = sanitizeId(orderNumber);
-  const path = `orders/${orderId}`;
-  const primary = input.items[0];
-  const totalBdt = input.items.reduce((sum, item) => sum + item.unitPriceBdt * item.quantity, 0);
-  const commissionBdt = Math.round((totalBdt * Math.max(0, Math.min(40, input.commissionPercent))) / 100);
-  const paymentStatus =
-    input.paymentMethod === 'pay_on_completion' ? 'sandbox_pending' : 'sandbox_authorized';
+  const orderRef = doc(collection(db, 'orders'));
+  const first = verifiedItems[0];
   const summaryTitle =
-    input.items.length === 1
-      ? primary.title.slice(0, 160)
-      : `${primary.title.slice(0, 110)} (+${input.items.length - 1} more)`.slice(0, 160);
+    verifiedItems.length === 1 ? first.title : `${first.title} (+${verifiedItems.length - 1} more)`;
 
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'orders', orderId), {
-      orderNumber,
-      customerId: input.customerId,
-      customerName: input.customerName.trim().slice(0, 100),
-      providerId: sanitizeId(primary.providerId || 'bx_official'),
-      providerName: (primary.providerName || 'BX MOBILE ZONE').trim().slice(0, 100),
-      serviceId: sanitizeId(primary.itemId),
-      serviceTitle: summaryTitle,
-      categoryId: sanitizeId(primary.categoryId),
-      packageName: (primary.variantLabel || `${input.items.length} item(s)`).trim().slice(0, 80),
-      priceBdt: Math.max(1, totalBdt),
-      commissionBdt,
-      currency: input.currency,
-      displayAmount: Math.max(0.01, input.displayAmount),
-      bookingDate: input.bookingDate.slice(0, 32),
-      deliveryEstimate: input.deliveryEstimate.slice(0, 80),
-      customerNotes: input.customerNotes.trim().slice(0, 1000),
-      deviceInfo: input.deviceInfo.trim().slice(0, 240),
-      serviceAddress: input.serviceAddress.trim().slice(0, 300),
-      contactPhone: input.contactPhone.trim().slice(0, 32),
-      paymentMethod: input.paymentMethod,
-      paymentStatus,
-      paymentMode: 'sandbox',
-      status: 'pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      // Atomic stock decrement for tracked products
+      for (const vi of verifiedItems) {
+        if (vi.stockRefId) {
+          const pRef = doc(db, 'products', vi.stockRefId);
+          const pSnap = await tx.get(pRef);
+          if (pSnap.exists() && typeof pSnap.data().stock === 'number') {
+            const latestStock = Number(pSnap.data().stock);
+            if (latestStock < vi.quantity) {
+              throw new Error(`Insufficient stock for ${vi.title}`);
+            }
+            const nextStock = latestStock - vi.quantity;
+            tx.update(pRef, {
+              stock: nextStock,
+              availability: nextStock <= 0 ? 'out_of_stock' : pSnap.data().availability,
+              updatedAt: serverTimestamp(),
+            });
+            tx.set(
+              doc(db, 'inventory', vi.stockRefId),
+              {
+                productId: vi.stockRefId,
+                productTitle: vi.title,
+                quantity: nextStock,
+                status: nextStock <= 0 ? 'out_of_stock' : 'in_stock',
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true },
+            );
+          }
+        }
+      }
+
+      tx.set(orderRef, {
+        orderNumber,
+        customerId: input.customerId,
+        customerName: clampStr(input.customerName, 80),
+        customerEmail: clampStr(input.customerEmail, 160),
+        serviceId: first.itemId,
+        serviceTitle: clampStr(summaryTitle, 140),
+        categoryId: first.categoryId,
+        packageName: clampStr(first.variantLabel || `${verifiedItems.length} item(s)`, 80),
+        subtotalBdt: verifiedSubtotal,
+        discountBdt,
+        shippingBdt,
+        taxBdt,
+        priceBdt: totalBdt,
+        couponCode: appliedCouponCode,
+        currency: 'BDT',
+        displayAmount: totalBdt,
+        bookingDate: clampStr(input.bookingDate, 20),
+        deliveryEstimate: clampStr(input.deliveryEstimate || 'Standard fulfillment', 80),
+        customerNotes: clampStr(input.customerNotes, 600),
+        deviceInfo: clampStr(input.deviceInfo, 160),
+        serviceAddress: clampStr(input.serviceAddress, 240),
+        contactPhone: clampStr(input.contactPhone, 32),
+        paymentMethod: input.paymentMethod,
+        paymentStatus: 'sandbox_pending',
+        paymentMode: 'sandbox',
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (appliedCouponCode) {
+        tx.update(doc(db, 'coupons', appliedCouponCode), {
+          usedCount: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
 
-    for (const item of input.items) {
-      const itemRef = doc(collection(db, 'orderItems'));
-      batch.set(itemRef, {
-        orderId,
+    // Save immutable snapshots, payment record, history, and customer notification
+    const batch = writeBatch(db);
+    for (const vi of verifiedItems) {
+      batch.set(doc(collection(db, 'orderItems')), {
+        orderId: orderRef.id,
         customerId: input.customerId,
-        itemId: sanitizeId(item.itemId),
-        itemType: item.itemType,
-        titleSnapshot: item.title.trim().slice(0, 160),
-        variantSnapshot: (item.variantLabel ?? '').trim().slice(0, 120),
-        unitPriceBdt: Math.max(0, item.unitPriceBdt),
-        quantity: Math.max(1, Math.min(500, Math.round(item.quantity))),
-        subtotalBdt: Math.max(0, item.unitPriceBdt * item.quantity),
+        itemId: vi.itemId,
+        itemType: vi.itemType,
+        titleSnapshot: clampStr(vi.title, 140),
+        variantSnapshot: clampStr(vi.variantLabel, 100),
+        skuSnapshot: clampStr(vi.sku, 60),
+        unitPriceBdt: vi.unitPriceBdt,
+        quantity: vi.quantity,
+        subtotalBdt: vi.subtotalBdt,
         createdAt: serverTimestamp(),
       });
     }
-
     batch.set(doc(collection(db, 'payments')), {
-      orderId,
+      orderId: orderRef.id,
+      orderNumber,
       customerId: input.customerId,
       method: input.paymentMethod,
-      amountBdt: Math.max(0, totalBdt),
-      currency: input.currency,
-      status: paymentStatus,
+      amountBdt: totalBdt,
+      currency: 'BDT',
+      status: 'sandbox_pending',
       mode: 'sandbox',
       reference: `SBX-${orderNumber}`,
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
-
-    batch.set(doc(collection(db, 'orders', orderId, 'history')), {
-      orderId,
+    batch.set(doc(collection(db, 'orders', orderRef.id, 'history')), {
+      orderId: orderRef.id,
       status: 'pending',
-      note: `Order placed with ${input.items.length} item(s) in Sandbox Mode.`,
+      note: `Order placed in Sandbox Mode (${input.paymentMethod}).`,
       actorId: input.customerId,
       createdAt: serverTimestamp(),
     });
-
     await batch.commit();
-    return { id: orderId, orderNumber };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+
+    await pushNotification(
+      input.customerId,
+      'Order Received',
+      `Your order ${orderNumber} has been received (Sandbox Mode).`,
+      'order',
+    );
+    return { id: orderRef.id, orderNumber, totalBdt };
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('permission')) throw err;
+    handleFirestoreError(err, OperationType.CREATE, 'orders');
   }
 }
 
 export async function fetchCustomerOrders(customerId: string): Promise<OrderRecord[]> {
   try {
-    const q = query(collection(db, 'orders'), where('customerId', '==', customerId), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'orders');
+    const snap = await getDocs(query(collection(db, 'orders'), where('customerId', '==', customerId), limit(100)));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) })));
+  } catch {
+    return [];
   }
 }
 
-export async function fetchCustomerPayments(customerId: string): Promise<PaymentRecord[]> {
+export async function fetchOrderByIdForUser(orderId: string): Promise<OrderRecord | null> {
   try {
-    const q = query(collection(db, 'payments'), where('customerId', '==', customerId), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentRecord, 'id'>) }));
+    const snap = await getDoc(doc(db, 'orders', orderId));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<OrderRecord, 'id'>) };
   } catch {
-    return [];
+    return null;
+  }
+}
+
+export async function fetchOrderByNumberForUser(orderNumber: string, uid: string, isAdmin: boolean): Promise<OrderRecord | null> {
+  const clean = orderNumber.trim().toUpperCase();
+  if (!clean) return null;
+  try {
+    const q = isAdmin
+      ? query(collection(db, 'orders'), where('orderNumber', '==', clean), limit(1))
+      : query(collection(db, 'orders'), where('orderNumber', '==', clean), where('customerId', '==', uid), limit(1));
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+    const hit = snap.docs[0];
+    return { id: hit.id, ...(hit.data() as Omit<OrderRecord, 'id'>) };
+  } catch {
+    return null;
   }
 }
 
 export async function fetchOrderItems(orderId: string, customerId?: string): Promise<OrderItemSnapshotRecord[]> {
   try {
     const q = customerId
-      ? query(
-          collection(db, 'orderItems'),
-          where('orderId', '==', orderId),
-          where('customerId', '==', customerId),
-          limit(50),
-        )
+      ? query(collection(db, 'orderItems'), where('orderId', '==', orderId), where('customerId', '==', customerId), limit(50))
       : query(collection(db, 'orderItems'), where('orderId', '==', orderId), limit(50));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderItemSnapshotRecord, 'id'>) }));
@@ -1211,95 +1264,9 @@ export async function fetchOrderItems(orderId: string, customerId?: string): Pro
   }
 }
 
-export async function fetchCustomerRefunds(customerId: string): Promise<RefundRecord[]> {
-  try {
-    const q = query(collection(db, 'refunds'), where('customerId', '==', customerId), limit(30));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RefundRecord, 'id'>) }));
-  } catch {
-    return [];
-  }
-}
-
-export async function createRefundRequest(input: {
-  orderId: string;
-  customerId: string;
-  amountBdt: number;
-  reason: string;
-}): Promise<void> {
-  try {
-    await addDoc(collection(db, 'refunds'), {
-      orderId: sanitizeId(input.orderId),
-      customerId: input.customerId,
-      amountBdt: Math.max(1, input.amountBdt),
-      reason: input.reason.trim().slice(0, 400),
-      status: 'requested',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'refunds');
-  }
-}
-
-export async function fetchProviderOrders(providerId: string): Promise<OrderRecord[]> {
-  try {
-    const q = query(collection(db, 'orders'), where('providerId', '==', providerId), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'orders');
-  }
-}
-
-export async function fetchOrderByNumberForUser(
-  orderNumber: string,
-  uid: string,
-  isAdmin: boolean,
-): Promise<OrderRecord | null> {
-  const cleanId = sanitizeId(orderNumber.trim().toUpperCase());
-  try {
-    const snap = await getDoc(doc(db, 'orders', cleanId));
-    if (!snap.exists()) return null;
-    const data = snap.data() as Omit<OrderRecord, 'id'>;
-    if (!isAdmin && data.customerId !== uid && data.providerId !== uid) return null;
-    return { id: snap.id, ...data };
-  } catch {
-    return null;
-  }
-}
-
-export async function updateOrderStatusWithHistory(
-  orderId: string,
-  status: OrderStatus,
-  actorId: string,
-  note: string,
-): Promise<void> {
-  const path = `orders/${orderId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'orders', orderId), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(collection(db, 'orders', orderId, 'history')), {
-      orderId,
-      status,
-      note: note.trim().slice(0, 300),
-      actorId,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
 export async function fetchOrderHistory(orderId: string): Promise<OrderHistoryRecord[]> {
   try {
-    const snap = await getDocs(
-      query(collection(db, 'orders', orderId, 'history'), orderBy('createdAt', 'asc'), limit(40)),
-    );
+    const snap = await getDocs(query(collection(db, 'orders', orderId, 'history'), orderBy('createdAt', 'desc'), limit(40)));
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderHistoryRecord, 'id'>) }));
   } catch {
     return [];
@@ -1308,9 +1275,7 @@ export async function fetchOrderHistory(orderId: string): Promise<OrderHistoryRe
 
 export async function fetchOrderMessages(orderId: string): Promise<OrderMessageRecord[]> {
   try {
-    const snap = await getDocs(
-      query(collection(db, 'orders', orderId, 'messages'), orderBy('createdAt', 'asc'), limit(100)),
-    );
+    const snap = await getDocs(query(collection(db, 'orders', orderId, 'messages'), orderBy('createdAt', 'asc'), limit(80)));
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderMessageRecord, 'id'>) }));
   } catch {
     return [];
@@ -1324,90 +1289,232 @@ export async function sendOrderMessage(
   senderRole: UserRole,
   body: string,
 ): Promise<void> {
-  const path = `orders/${orderId}/messages`;
   try {
     await addDoc(collection(db, 'orders', orderId, 'messages'), {
       orderId,
       senderId,
-      senderName: senderName.trim().slice(0, 100),
+      senderName: clampStr(senderName, 80),
       senderRole,
-      body: body.trim().slice(0, 1200),
+      body: clampStr(body, 1000),
       createdAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `orders/${orderId}/messages`);
+  }
+}
+
+export async function updateOrderStatusWithHistory(
+  orderId: string,
+  nextStatus: OrderStatus,
+  note: string,
+  actorId: string,
+  customerId?: string,
+  orderNumber?: string,
+  adminInternalNote?: string,
+  adminCustomerNote?: string,
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    const patch: Record<string, unknown> = {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    };
+    if (adminInternalNote !== undefined) patch.adminInternalNote = clampStr(adminInternalNote, 600);
+    if (adminCustomerNote !== undefined) patch.adminCustomerNote = clampStr(adminCustomerNote, 600);
+    batch.update(doc(db, 'orders', orderId), patch);
+    batch.set(doc(collection(db, 'orders', orderId, 'history')), {
+      orderId,
+      status: nextStatus,
+      note: clampStr(note || `Order moved to ${nextStatus.replace(/_/g, ' ')}`, 300),
+      actorId,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    if (customerId) {
+      await pushNotification(
+        customerId,
+        'Order Status Updated',
+        `Order ${orderNumber || orderId} is now ${nextStatus.replace(/_/g, ' ')}.`,
+        'order',
+      );
+    }
+    await writeAuditLog(actorId, 'order_status_updated', 'orders', orderId, `Order ${orderNumber || orderId} -> ${nextStatus}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
+  }
+}
+
+/* =========================================================================
+ * Payments, Refunds, Reviews, Support
+ * ========================================================================= */
+export async function fetchCustomerPayments(customerId: string): Promise<PaymentRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'payments'), where('customerId', '==', customerId), limit(100)));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentRecord, 'id'>) })));
+  } catch {
+    return [];
+  }
+}
+
+export async function adminUpdatePaymentStatus(
+  actorId: string,
+  paymentId: string,
+  orderId: string,
+  customerId: string,
+  nextStatus: PaymentRecord['status'],
+  note?: string,
+  actorEmail?: string,
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'payments', paymentId), {
+      status: nextStatus,
+      gatewayPayloadNote: clampStr(note, 200),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'orders', orderId), {
+      paymentStatus: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    await pushNotification(customerId, 'Payment Status Updated', `Payment status is now ${nextStatus.replace(/_/g, ' ')}.`, 'payment');
+    await writeAuditLog(actorId, 'payment_status_updated', 'payments', paymentId, `Payment -> ${nextStatus}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `payments/${paymentId}`);
+  }
+}
+
+export async function fetchCustomerRefunds(customerId: string): Promise<RefundRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'refunds'), where('customerId', '==', customerId), limit(60)));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RefundRecord, 'id'>) })));
+  } catch {
+    return [];
+  }
+}
+
+export async function createRefundRequest(input: {
+  orderId: string;
+  orderNumber?: string;
+  customerId: string;
+  amountBdt: number;
+  reason: string;
+}): Promise<void> {
+  try {
+    await addDoc(collection(db, 'refunds'), {
+      orderId: input.orderId,
+      orderNumber: clampStr(input.orderNumber, 40),
+      customerId: input.customerId,
+      amountBdt: Math.max(0, Math.round(input.amountBdt)),
+      reason: clampStr(input.reason, 500),
+      status: 'requested',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'refunds');
+  }
+}
+
+export async function adminDecideRefund(
+  actorId: string,
+  refundId: string,
+  orderId: string,
+  customerId: string,
+  status: RefundRecord['status'],
+  adminNote?: string,
+  actorEmail?: string,
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'refunds', refundId), {
+      status,
+      adminNote: clampStr(adminNote, 400),
+      updatedAt: serverTimestamp(),
+    });
+    if (status === 'processed') {
+      batch.update(doc(db, 'orders', orderId), {
+        status: 'refunded',
+        paymentStatus: 'refunded',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    await pushNotification(customerId, 'Refund Update', `Your refund request is now ${status}.`, 'refund');
+    await writeAuditLog(actorId, 'refund_decided', 'refunds', refundId, `Refund -> ${status}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `refunds/${refundId}`);
+  }
+}
+
+export async function fetchItemReviews(itemId: string): Promise<ReviewRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'reviews'), where('itemId', '==', itemId), limit(60)));
+    return sortByCreatedDesc(
+      snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<ReviewRecord, 'id'>) }))
+        .filter((r) => r.status !== 'hidden'),
+    );
+  } catch {
+    return [];
   }
 }
 
 export async function submitOrderReview(input: {
   orderId: string;
-  serviceId: string;
-  providerId: string;
+  itemId: string;
+  itemType: 'product' | 'service';
   customerId: string;
   customerName: string;
   rating: number;
   comment: string;
 }): Promise<void> {
-  const path = 'reviews';
   try {
-    await addDoc(collection(db, path), {
+    await addDoc(collection(db, 'reviews'), {
       orderId: input.orderId,
-      serviceId: input.serviceId,
-      providerId: input.providerId,
+      itemId: input.itemId,
+      itemType: input.itemType,
       customerId: input.customerId,
-      customerName: input.customerName.trim().slice(0, 100),
-      rating: Math.max(1, Math.min(5, Math.round(input.rating))),
-      comment: input.comment.trim().slice(0, 600),
+      customerName: clampStr(input.customerName, 80),
+      rating: Math.min(5, Math.max(1, Math.round(input.rating))),
+      comment: clampStr(input.comment, 800),
+      status: 'published',
       createdAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'reviews');
   }
 }
 
-// ---------- Payouts & Support Tickets ----------
-export async function fetchProviderPayouts(providerId: string): Promise<PayoutRequestRecord[]> {
+export async function adminModerateReview(
+  actorId: string,
+  reviewId: string,
+  status: 'published' | 'hidden',
+  actorEmail?: string,
+): Promise<void> {
   try {
-    const snap = await getDocs(
-      query(collection(db, 'payoutRequests'), where('providerId', '==', providerId), limit(30)),
-    );
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PayoutRequestRecord, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'payoutRequests');
+    await updateDoc(doc(db, 'reviews', reviewId), { status });
+    await writeAuditLog(actorId, 'review_moderated', 'reviews', reviewId, `Review set to ${status}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `reviews/${reviewId}`);
   }
 }
 
-export async function createPayoutRequest(input: {
-  providerId: string;
-  providerName: string;
-  amountBdt: number;
-  method: PayoutRequestRecord['method'];
-  accountNote: string;
-}): Promise<void> {
+export async function adminDeleteReview(actorId: string, reviewId: string, actorEmail?: string): Promise<void> {
   try {
-    await addDoc(collection(db, 'payoutRequests'), {
-      providerId: input.providerId,
-      providerName: input.providerName.trim().slice(0, 100),
-      amountBdt: Math.max(100, Number(input.amountBdt)),
-      method: input.method,
-      accountNote: input.accountNote.trim().slice(0, 200),
-      status: 'pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'payoutRequests');
+    await deleteDoc(doc(db, 'reviews', reviewId));
+    await writeAuditLog(actorId, 'review_deleted', 'reviews', reviewId, `Deleted review ${reviewId}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `reviews/${reviewId}`);
   }
 }
 
 export async function fetchMySupportTickets(uid: string): Promise<SupportTicketRecord[]> {
   try {
-    const snap = await getDocs(
-      query(collection(db, 'supportTickets'), where('ownerId', '==', uid), limit(30)),
-    );
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicketRecord, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'supportTickets');
+    const snap = await getDocs(query(collection(db, 'supportTickets'), where('ownerId', '==', uid), limit(60)));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicketRecord, 'id'>) })));
+  } catch {
+    return [];
   }
 }
 
@@ -1420,323 +1527,149 @@ export async function createSupportTicket(input: {
   message: string;
 }): Promise<void> {
   try {
-    const payload: Record<string, unknown> = {
+    await addDoc(collection(db, 'supportTickets'), {
       ownerId: input.ownerId,
-      ownerName: input.ownerName.trim().slice(0, 100),
+      ownerName: clampStr(input.ownerName, 80),
+      orderId: clampStr(input.orderId, 80),
       type: input.type,
-      subject: input.subject.trim().slice(0, 140),
-      message: input.message.trim().slice(0, 1200),
+      subject: clampStr(input.subject, 140),
+      message: clampStr(input.message, 1500),
       status: 'open',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    };
-    if (input.orderId && input.orderId.trim()) {
-      payload.orderId = input.orderId.trim().slice(0, 128);
-    }
-    await addDoc(collection(db, 'supportTickets'), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'supportTickets');
-  }
-}
-
-// ---------- Super Admin Operations ----------
-export async function fetchAdminSnapshot() {
-  try {
-    const [
-      usersSnap,
-      appsSnap,
-      providersSnap,
-      categoriesSnap,
-      subcategoriesSnap,
-      productsSnap,
-      servicesSnap,
-      ordersSnap,
-      paymentsSnap,
-      commissionsSnap,
-      payoutsSnap,
-      refundsSnap,
-      ticketsSnap,
-      logsSnap,
-    ] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(120))),
-      getDocs(query(collection(db, 'providerApplications'), limit(100))),
-      getDocs(query(collection(db, 'providers'), limit(100))),
-      getDocs(query(collection(db, 'categories'), limit(100))),
-      getDocs(query(collection(db, 'subcategories'), limit(300))),
-      getDocs(query(collection(db, 'products'), limit(150))),
-      getDocs(query(collection(db, 'services'), limit(150))),
-      getDocs(query(collection(db, 'orders'), limit(150))),
-      getDocs(query(collection(db, 'payments'), limit(150))),
-      getDocs(query(collection(db, 'commissions'), limit(150))),
-      getDocs(query(collection(db, 'payoutRequests'), limit(100))),
-      getDocs(query(collection(db, 'refunds'), limit(100))),
-      getDocs(query(collection(db, 'supportTickets'), limit(100))),
-      getDocs(query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(50))),
-    ]);
-
-    return {
-      users: usersSnap.docs.map((d) => d.data() as UserProfileRecord),
-      applications: appsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProviderApplicationRecord, 'id'>) })),
-      providers: providersSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PublicProviderRecord, 'id'>) })),
-      categories: categoriesSnap.docs
-        .map((d) => ({ ...(d.data() as CategoryRecord), id: d.id }))
-        .sort((a, b) => a.order - b.order),
-      subcategories: subcategoriesSnap.docs
-        .map((d) => ({ ...(d.data() as SubcategoryRecord), id: d.id }))
-        .sort((a, b) => a.order - b.order),
-      products: productsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductRecord, 'id'>) })),
-      services: servicesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ServiceRecord, 'id'>) })),
-      orders: ordersSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) })),
-      payments: paymentsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentRecord, 'id'>) })),
-      commissions: commissionsSnap.docs.map((d) => {
-        const data = d.data() as {
-          orderId: string;
-          providerId: string;
-          grossBdt: number;
-          commissionBdt: number;
-          netProviderBdt: number;
-          ratePercent: number;
-        };
-        return { id: d.id, ...data };
-      }),
-      payouts: payoutsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PayoutRequestRecord, 'id'>) })),
-      refunds: refundsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RefundRecord, 'id'>) })),
-      tickets: ticketsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicketRecord, 'id'>) })),
-      auditLogs: logsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, 'id'>) })),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'admin_snapshot');
-  }
-}
-
-export async function adminAssignOrderProvider(
-  actorId: string,
-  order: OrderRecord,
-  provider: PublicProviderRecord,
-  commissionPercent: number,
-  note = 'Assigned by Super Admin',
-): Promise<void> {
-  try {
-    const rate = Math.max(0, Math.min(40, commissionPercent));
-    const commissionBdt = Math.round((order.priceBdt * rate) / 100);
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'orders', order.id), {
-      providerId: provider.id,
-      providerName: provider.businessName.slice(0, 100),
-      commissionBdt,
-      status: 'assigned',
-      updatedAt: serverTimestamp(),
     });
-    const assignRef = doc(collection(db, 'providerAssignments'));
-    batch.set(assignRef, {
-      orderId: order.id,
-      providerId: provider.id,
-      assignedBy: actorId,
-      note: note.trim().slice(0, 300),
-      createdAt: serverTimestamp(),
-    } as Omit<ProviderAssignmentRecord, 'id' | 'createdAt'> & { createdAt: ReturnType<typeof serverTimestamp> });
-    batch.set(doc(collection(db, 'commissions')), {
-      orderId: order.id,
-      providerId: provider.id,
-      grossBdt: order.priceBdt,
-      commissionBdt,
-      netProviderBdt: Math.max(0, order.priceBdt - commissionBdt),
-      ratePercent: rate,
-      createdAt: serverTimestamp(),
-    });
-    batch.set(doc(collection(db, 'orders', order.id, 'history')), {
-      orderId: order.id,
-      status: 'assigned',
-      note: `Assigned to ${provider.businessName}. ${note}`.slice(0, 300),
-      actorId,
-      createdAt: serverTimestamp(),
-    });
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: 'ASSIGN_ORDER_PROVIDER',
-      targetType: 'order',
-      targetId: order.id,
-      summary: `Assigned ${order.orderNumber} to ${provider.businessName}`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
-  }
-}
-
-export async function adminDecideRefund(
-  actorId: string,
-  refund: RefundRecord,
-  status: RefundRecord['status'],
-  adminNote: string,
-): Promise<void> {
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'refunds', refund.id), {
-      status,
-      adminNote: adminNote.trim().slice(0, 400),
-      updatedAt: serverTimestamp(),
-    });
-    if (status === 'processed') {
-      batch.update(doc(db, 'orders', refund.orderId), {
-        status: 'refunded',
-        paymentStatus: 'refunded',
-        updatedAt: serverTimestamp(),
-      });
-    }
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: `REFUND_${status.toUpperCase()}`,
-      targetType: 'refund',
-      targetId: refund.id,
-      summary: `Marked refund for order ${refund.orderId} as ${status}`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `refunds/${refund.id}`);
-  }
-}
-
-export async function adminDecideProviderApplication(
-  actorId: string,
-  app: ProviderApplicationRecord,
-  decision: 'approved' | 'rejected',
-  reviewNote: string,
-): Promise<void> {
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'providerApplications', app.applicantId), {
-      status: decision,
-      reviewNote: reviewNote.trim().slice(0, 400),
-      updatedAt: serverTimestamp(),
-    });
-    if (decision === 'approved') {
-      batch.set(doc(db, 'providers', app.applicantId), {
-        ownerId: app.applicantId,
-        businessName: app.businessName,
-        headline: `${app.categories.length} approved categories`,
-        bio: app.bio,
-        country: app.country,
-        city: app.city ?? '',
-        categories: app.categories,
-        skills: app.skills ?? [],
-        verified: true,
-        ratingAvg: 0,
-        ratingCount: 0,
-        completedJobs: 0,
-        responseTime: 'Under 1 hour',
-        available: true,
-        isDemo: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'users', app.applicantId), {
-        role: 'provider',
-        updatedAt: serverTimestamp(),
-      });
-    }
-    batch.set(doc(collection(db, 'users', app.applicantId, 'notifications')), {
-      userId: app.applicantId,
-      title: decision === 'approved' ? 'Provider application approved' : 'Provider application update',
-      message:
-        decision === 'approved'
-          ? 'Your provider workspace is now active. You can submit listings.'
-          : reviewNote || 'Please review your application details and resubmit.',
-      type: 'provider',
-      read: false,
-      createdAt: serverTimestamp(),
-    });
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: decision === 'approved' ? 'APPROVE_PROVIDER' : 'REJECT_PROVIDER',
-      targetType: 'providerApplication',
-      targetId: app.applicantId,
-      summary: `${decision === 'approved' ? 'Approved' : 'Rejected'} ${app.businessName}`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `providerApplications/${app.applicantId}`);
-  }
-}
-
-export async function adminUpdateServiceStatus(
-  actorId: string,
-  service: ServiceRecord,
-  status: ServiceStatus,
-): Promise<void> {
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'services', service.id), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: `SERVICE_${status.toUpperCase()}`,
-      targetType: 'service',
-      targetId: service.id,
-      summary: `Set ${service.titleEn} to ${status}`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `services/${service.id}`);
-  }
-}
-
-export async function adminUpdatePayoutStatus(
-  actorId: string,
-  payout: PayoutRequestRecord,
-  status: PayoutRequestRecord['status'],
-  adminNote: string,
-): Promise<void> {
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'payoutRequests', payout.id), {
-      status,
-      adminNote: adminNote.trim().slice(0, 300),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: `PAYOUT_${status.toUpperCase()}`,
-      targetType: 'payoutRequest',
-      targetId: payout.id,
-      summary: `Marked payout for ${payout.providerName} as ${status}`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `payoutRequests/${payout.id}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'supportTickets');
   }
 }
 
 export async function adminUpdateTicketStatus(
   actorId: string,
-  ticket: SupportTicketRecord,
+  ticketId: string,
+  ownerId: string,
   status: SupportTicketRecord['status'],
-  adminResponse: string,
+  adminResponse?: string,
+  actorEmail?: string,
 ): Promise<void> {
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'supportTickets', ticket.id), {
+    await updateDoc(doc(db, 'supportTickets', ticketId), {
       status,
-      adminResponse: adminResponse.trim().slice(0, 800),
+      adminResponse: clampStr(adminResponse, 1200),
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(collection(db, 'auditLogs')), {
-      actorId,
-      action: `TICKET_${status.toUpperCase()}`,
-      targetType: 'supportTicket',
-      targetId: ticket.id,
-      summary: `Updated ticket "${ticket.subject}" to ${status}`,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `supportTickets/${ticket.id}`);
+    await pushNotification(ownerId, 'Support Ticket Reply', `Your ticket status is now ${status.replace('_', ' ')}.`, 'support');
+    await writeAuditLog(actorId, 'ticket_updated', 'supportTickets', ticketId, `Ticket -> ${status}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `supportTickets/${ticketId}`);
   }
 }
+
+/* =========================================================================
+ * Super Admin Full Data Snapshot (NO provider/vendor/payout collections!)
+ * ========================================================================= */
+export async function fetchAdminSnapshot() {
+  try {
+    const [
+      usersSnap,
+      catsSnap,
+      subsSnap,
+      prodsSnap,
+      svcsSnap,
+      ordersSnap,
+      paymentsSnap,
+      refundsSnap,
+      reviewsSnap,
+      ticketsSnap,
+      couponsSnap,
+      invSnap,
+      auditSnap,
+      settingsDoc,
+    ] = await Promise.all([
+      getDocs(query(collection(db, 'users'), limit(200))),
+      getDocs(query(collection(db, 'categories'), limit(200))),
+      getDocs(query(collection(db, 'subcategories'), limit(400))),
+      getDocs(query(collection(db, 'products'), limit(250))),
+      getDocs(query(collection(db, 'services'), limit(200))),
+      getDocs(query(collection(db, 'orders'), limit(250))),
+      getDocs(query(collection(db, 'payments'), limit(250))),
+      getDocs(query(collection(db, 'refunds'), limit(150))),
+      getDocs(query(collection(db, 'reviews'), limit(150))),
+      getDocs(query(collection(db, 'supportTickets'), limit(150))),
+      getDocs(query(collection(db, 'coupons'), limit(100))),
+      getDocs(query(collection(db, 'inventory'), limit(250))),
+      getDocs(query(collection(db, 'auditLogs'), limit(150))),
+      fetchPublicSettings(),
+    ]);
+
+    return {
+      users: sortByCreatedDesc(usersSnap.docs.map((d) => ({ uid: d.id, ...(d.data() as Omit<UserProfileRecord, 'uid'>) }))),
+      categories: catsSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
+        .sort((a, b) => (a.order ?? 99) - (b.order ?? 99)),
+      subcategories: subsSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<SubcategoryRecord, 'id'>) }))
+        .sort((a, b) => (a.order ?? 99) - (b.order ?? 99)),
+      products: sortByCreatedDesc(prodsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductRecord, 'id'>) }))),
+      services: sortByCreatedDesc(svcsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ServiceRecord, 'id'>) }))),
+      orders: sortByCreatedDesc(ordersSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }))),
+      payments: sortByCreatedDesc(paymentsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentRecord, 'id'>) }))),
+      refunds: sortByCreatedDesc(refundsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RefundRecord, 'id'>) }))),
+      reviews: sortByCreatedDesc(reviewsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReviewRecord, 'id'>) }))),
+      tickets: sortByCreatedDesc(ticketsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicketRecord, 'id'>) }))),
+      coupons: couponsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CouponRecord, 'id'>) })),
+      inventory: invSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryRecord, 'id'>) })),
+      auditLogs: sortByCreatedDesc(auditSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, 'id'>) }))),
+      settings: settingsDoc,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'admin-snapshot');
+  }
+}
+
+export async function adminToggleUserStatus(
+  actorId: string,
+  targetUid: string,
+  status: 'active' | 'suspended',
+  actorEmail?: string,
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      accountStatus: status,
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog(actorId, 'customer_status_updated', 'users', targetUid, `Account status -> ${status}`, actorEmail);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+  }
+}
+
+export async function adminBroadcastNotification(
+  actorId: string,
+  userIds: string[],
+  title: string,
+  message: string,
+  actorEmail?: string,
+): Promise<number> {
+  const unique = Array.from(new Set(userIds)).slice(0, 100);
+  if (unique.length === 0) return 0;
+  try {
+    const batch = writeBatch(db);
+    for (const uid of unique) {
+      batch.set(doc(collection(db, 'notifications')), {
+        userId: uid,
+        title: clampStr(title, 120),
+        message: clampStr(message, 500),
+        type: 'system',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    await writeAuditLog(actorId, 'notification_broadcast', 'notifications', 'bulk', `Sent to ${unique.length} customer(s): ${title}`, actorEmail);
+    return unique.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'notifications');
+  }
+}
+
+export type AdminSnapshot = NonNullable<Awaited<ReturnType<typeof fetchAdminSnapshot>>>;

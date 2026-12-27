@@ -8,13 +8,12 @@ import {
 } from '../lib/firebase.ts';
 import {
   ensureUserProfile,
-  fetchApprovedServices,
   fetchCategories,
   fetchPublicSettings,
   fetchPublishedProducts,
+  fetchPublishedServices,
   fetchSubcategories,
-  fetchVerifiedProviders,
-  resolveAuthorizedRoles,
+  resolveIsSuperAdmin,
   updateUserPreferences,
 } from '../lib/firestoreApi.ts';
 import { pathToRoute, routeToPath } from '../lib/router.ts';
@@ -25,7 +24,6 @@ import type {
   CurrencyCode,
   LanguageCode,
   ProductRecord,
-  PublicProviderRecord,
   ServiceRecord,
   SiteSettingsRecord,
   SubcategoryRecord,
@@ -49,20 +47,18 @@ interface AppContextValue {
   firebaseUser: User | null;
   profile: UserProfileRecord | null;
   resolvedRole: UserRole;
-  isAdmin: boolean;
-  isProvider: boolean;
+  isSuperAdmin: boolean;
   categories: CategoryRecord[];
   subcategories: SubcategoryRecord[];
   products: ProductRecord[];
   services: ServiceRecord[];
-  providers: PublicProviderRecord[];
   settings: SiteSettingsRecord | null;
   catalogLoading: boolean;
   catalogError: string | null;
   refreshCatalog: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   signInGoogle: () => Promise<UserRole>;
-  signOut: () => Promise<void>;
+  signOut: (redirectTo?: AppRoute) => Promise<void>;
   toast: string | null;
   showToast: (msg: string) => void;
 }
@@ -97,14 +93,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [roleReady, setRoleReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfileRecord | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [isProvider, setIsProvider] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [resolvedRole, setResolvedRole] = useState<UserRole>('customer');
   const [categories, setCategories] = useState<CategoryRecord[]>(DEFAULT_CATEGORIES);
   const [subcategories, setSubcategories] = useState<SubcategoryRecord[]>(FLAT_DEFAULT_SUBCATEGORIES);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [services, setServices] = useState<ServiceRecord[]>([]);
-  const [providers, setProviders] = useState<PublicProviderRecord[]>([]);
   const [settings, setSettings] = useState<SiteSettingsRecord | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -171,19 +165,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCatalogLoading(true);
     setCatalogError(null);
     try {
-      const [cats, subs, prods, svcs, provs, cfg] = await Promise.all([
+      const [cats, subs, prods, svcs, cfg] = await Promise.all([
         fetchCategories(),
         fetchSubcategories(),
         fetchPublishedProducts(),
-        fetchApprovedServices(),
-        fetchVerifiedProviders(),
+        fetchPublishedServices(),
         fetchPublicSettings(),
       ]);
       setCategories(cats);
       setSubcategories(subs);
       setProducts(prods);
       setServices(svcs);
-      setProviders(provs);
       setSettings(cfg);
     } catch {
       setCatalogError('Unable to load marketplace listings right now. Please refresh.');
@@ -194,17 +186,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const syncUserAndRole = useCallback(
     async (user: User): Promise<UserRole> => {
-      const [prof, roles] = await Promise.all([
+      const [prof, adminOk] = await Promise.all([
         ensureUserProfile(user.uid, user.email ?? '', user.displayName ?? '', language, currency),
-        resolveAuthorizedRoles(user.uid, user.emailVerified),
+        resolveIsSuperAdmin(user.uid, user.emailVerified),
       ]);
       setProfile(prof);
-      // Authoritative role resolution strictly from Firestore RBAC collections (`admins`, `roles`, verified `providers`).
-      const adminOk = roles.isAdmin;
-      const providerOk = roles.isProvider || prof.role === 'provider';
-      const effectiveRole: UserRole = adminOk ? 'admin' : providerOk ? 'provider' : 'customer';
-      setIsAdmin(adminOk);
-      setIsProvider(providerOk);
+      const effectiveRole: UserRole = adminOk ? 'super_admin' : 'customer';
+      setIsSuperAdmin(adminOk);
       setResolvedRole(effectiveRole);
       return effectiveRole;
     },
@@ -214,8 +202,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshProfile = useCallback(async () => {
     if (!auth.currentUser) {
       setProfile(null);
-      setIsAdmin(false);
-      setIsProvider(false);
+      setIsSuperAdmin(false);
       setResolvedRole('customer');
       return;
     }
@@ -236,14 +223,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           await syncUserAndRole(user);
         } catch (err) {
           console.error('Failed to sync profile & role:', err);
-          setIsAdmin(false);
-          setIsProvider(false);
+          setIsSuperAdmin(false);
           setResolvedRole('customer');
         }
       } else {
         setProfile(null);
-        setIsAdmin(false);
-        setIsProvider(false);
+        setIsSuperAdmin(false);
         setResolvedRole('customer');
       }
       setRoleReady(true);
@@ -261,15 +246,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return role;
   }, [language, showToast, syncUserAndRole]);
 
-  const signOut = useCallback(async () => {
-    await signOutUser();
-    setProfile(null);
-    setIsAdmin(false);
-    setIsProvider(false);
-    setResolvedRole('customer');
-    navigate({ page: 'home' });
-    showToast(language === 'bn' ? 'সাইন আউট সম্পন্ন হয়েছে।' : 'Signed out.');
-  }, [language, navigate, showToast]);
+  const signOut = useCallback(
+    async (redirectTo?: AppRoute) => {
+      await signOutUser();
+      setProfile(null);
+      setIsSuperAdmin(false);
+      setResolvedRole('customer');
+      navigate(redirectTo ?? { page: 'home' });
+      showToast(language === 'bn' ? 'সাইন আউট সম্পন্ন হয়েছে।' : 'Signed out.');
+    },
+    [language, navigate, showToast],
+  );
 
   return (
     <AppContext.Provider
@@ -288,13 +275,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         firebaseUser,
         profile,
         resolvedRole,
-        isAdmin,
-        isProvider,
+        isSuperAdmin,
         categories,
         subcategories,
         products,
         services,
-        providers,
         settings,
         catalogLoading,
         catalogError,

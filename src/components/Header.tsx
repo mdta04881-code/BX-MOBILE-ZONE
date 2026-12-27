@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Menu, Moon, ShoppingCart, Sun, User as UserIcon, X } from 'lucide-react';
+import { Menu, Moon, Search, ShoppingCart, Sun, User as UserIcon, X } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { useCart } from '../context/CartContext.tsx';
 import { SUPPORTED_CURRENCIES } from '../lib/currency.ts';
@@ -17,8 +17,6 @@ export function Header() {
     theme,
     toggleTheme,
     firebaseUser,
-    isAdmin,
-    isProvider,
   } = useApp();
   const { itemCount } = useCart();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -29,28 +27,16 @@ export function Header() {
   };
 
   const navLinkClass = (active: boolean) =>
-    `text-sm font-medium whitespace-nowrap transition-colors ${
+    `text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
       active
         ? 'text-blue-600 dark:text-cyan-400'
         : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
     }`;
 
-  const dashboardTarget = isAdmin
-    ? ({ page: 'dashboard', section: 'admin' } as const)
-    : isProvider
-      ? ({ page: 'dashboard', section: 'provider' } as const)
-      : ({ page: 'dashboard', section: 'customer' } as const);
-
-  const dashboardLabel = isAdmin
-    ? t(language, 'navAdmin')
-    : isProvider
-      ? t(language, 'navProviderPortal')
-      : t(language, 'navDashboard');
-
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-[#050914]/82 backdrop-blur-xl">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
-        {/* Zone 1: Brand */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        {/* Brand */}
         <button
           type="button"
           onClick={() => go({ page: 'home' })}
@@ -64,24 +50,63 @@ export function Header() {
           </span>
         </button>
 
-        {/* Zone 2: Clean single-line navigation */}
-        <nav className="hidden md:flex items-center gap-6">
-          <button type="button" onClick={() => go({ page: 'categories' })} className={navLinkClass(route.page === 'categories')}>
+        {/* Customer Navigation ONLY — zero admin links */}
+        <nav className="hidden md:flex items-center gap-6" aria-label="Main navigation">
+          <button
+            type="button"
+            onClick={() => go({ page: 'shop' })}
+            className={navLinkClass(route.page === 'shop' || route.page === 'search')}
+          >
+            {t(language, 'navShop')}
+          </button>
+          <button
+            type="button"
+            onClick={() => go({ page: 'categories' })}
+            className={navLinkClass(route.page === 'categories' || route.page === 'category-detail')}
+          >
             {t(language, 'navCategories')}
           </button>
-          <button type="button" onClick={() => go({ page: 'services' })} className={navLinkClass(route.page === 'services' || route.page === 'product-detail' || route.page === 'service-detail')}>
-            {t(language, 'navCatalog')}
+          <button
+            type="button"
+            onClick={() => go({ page: 'products' })}
+            className={navLinkClass(route.page === 'products' || route.page === 'product-detail')}
+          >
+            {t(language, 'navProducts')}
           </button>
-          <button type="button" onClick={() => go({ page: 'providers' })} className={navLinkClass(route.page === 'providers' || route.page === 'provider-profile')}>
-            {t(language, 'navProviders')}
+          <button
+            type="button"
+            onClick={() => go({ page: 'services' })}
+            className={navLinkClass(route.page === 'services' || route.page === 'service-detail' || route.page === 'booking')}
+          >
+            {t(language, 'navServices')}
           </button>
-          <button type="button" onClick={() => go({ page: 'track-order' })} className={navLinkClass(route.page === 'track-order')}>
+          <button
+            type="button"
+            onClick={() => go({ page: 'deals' })}
+            className={navLinkClass(route.page === 'deals')}
+          >
+            {t(language, 'navDeals')}
+          </button>
+          <button
+            type="button"
+            onClick={() => go({ page: 'track-order' })}
+            className={navLinkClass(route.page === 'track-order')}
+          >
             {t(language, 'navTrack')}
           </button>
         </nav>
 
-        {/* Zone 3: Compact Cart + Account actions */}
-        <div className="hidden md:flex items-center gap-2.5 shrink-0">
+        {/* Right Actions */}
+        <div className="hidden md:flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => go({ page: 'search' })}
+            aria-label="Search catalog"
+            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white/70 dark:bg-slate-900/60 hover:border-blue-500/50 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
           <button
             type="button"
             onClick={() => go({ page: 'cart' })}
@@ -95,11 +120,11 @@ export function Header() {
           {firebaseUser ? (
             <button
               type="button"
-              onClick={() => go(dashboardTarget)}
+              onClick={() => go({ page: 'account', section: 'overview' })}
               className="inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-500 px-3.5 py-2 text-sm font-semibold text-white whitespace-nowrap transition-colors cursor-pointer"
             >
               <UserIcon className="w-4 h-4" />
-              <span>{dashboardLabel}</span>
+              <span>{t(language, 'navAccount')}</span>
             </button>
           ) : (
             <button
@@ -112,8 +137,16 @@ export function Header() {
           )}
         </div>
 
-        {/* Mobile triggers */}
+        {/* Mobile Triggers */}
         <div className="flex md:hidden items-center gap-2">
+          <button
+            type="button"
+            onClick={() => go({ page: 'search' })}
+            aria-label="Search"
+            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200"
+          >
+            <Search className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onClick={() => go({ page: 'cart' })}
@@ -143,11 +176,13 @@ export function Header() {
         <div className="md:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#091021] px-4 py-4 space-y-3">
           <div className="grid gap-1">
             {[
+              { label: t(language, 'navShop'), action: () => go({ page: 'shop' }) },
               { label: t(language, 'navCategories'), action: () => go({ page: 'categories' }) },
-              { label: t(language, 'navCatalog'), action: () => go({ page: 'services' }) },
-              { label: t(language, 'navProviders'), action: () => go({ page: 'providers' }) },
+              { label: t(language, 'navProducts'), action: () => go({ page: 'products' }) },
+              { label: t(language, 'navServices'), action: () => go({ page: 'services' }) },
+              { label: t(language, 'navDeals'), action: () => go({ page: 'deals' }) },
               { label: t(language, 'navTrack'), action: () => go({ page: 'track-order' }) },
-              { label: t(language, 'navBecomeProvider'), action: () => go({ page: 'become-provider' }) },
+              { label: t(language, 'contact'), action: () => go({ page: 'contact' }) },
             ].map((item) => (
               <button
                 key={item.label}
@@ -192,10 +227,10 @@ export function Header() {
 
           <button
             type="button"
-            onClick={() => go(firebaseUser ? dashboardTarget : { page: 'login' })}
+            onClick={() => go(firebaseUser ? { page: 'account', section: 'overview' } : { page: 'login' })}
             className="w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white"
           >
-            {firebaseUser ? dashboardLabel : t(language, 'navSignIn')}
+            {firebaseUser ? t(language, 'navAccount') : t(language, 'navSignIn')}
           </button>
         </div>
       )}

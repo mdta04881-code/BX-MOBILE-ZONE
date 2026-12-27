@@ -6,7 +6,7 @@ import { formatMoney } from '../lib/currency.ts';
 import { t } from '../lib/i18n.ts';
 
 export function CartPage() {
-  const { language, currency, navigate } = useApp();
+  const { language, currency, settings, navigate } = useApp();
   const { items, subtotalBdt, updateQty, removeFromCart, clearCart } = useCart();
 
   return (
@@ -42,7 +42,7 @@ export function CartPage() {
             </button>
             <button
               type="button"
-              onClick={() => navigate({ page: 'services' })}
+              onClick={() => navigate({ page: 'shop' })}
               className="rounded-lg bg-blue-600 hover:bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white cursor-pointer"
             >
               {t(language, 'heroPrimaryCta')}
@@ -56,7 +56,7 @@ export function CartPage() {
               <div key={item.key} className="liquid-glass rounded-xl p-4 flex items-center gap-4">
                 <div className="w-16 h-16 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-900 shrink-0">
                   {item.imageUrl ? (
-                    <img src={item.imageUrl} alt={item.title} className="w-full h-full object-cover" />
+                    <img src={item.imageUrl} alt={item.title} loading="lazy" className="w-full h-full object-cover" />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center text-xs font-bold text-blue-600 dark:text-cyan-400 uppercase">
                       {item.itemType.slice(0, 3)}
@@ -67,13 +67,12 @@ export function CartPage() {
                   <h2 className="font-semibold text-sm sm:text-base text-slate-900 dark:text-white truncate">
                     {item.title}
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {item.providerName}
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 capitalize">
+                    {item.itemType}
                     {item.variantLabel ? ` · ${item.variantLabel}` : ''}
-                    {` · ${item.itemType}`}
                   </p>
                   <div className="text-sm font-semibold text-blue-600 dark:text-cyan-400 mt-1 tabular-nums">
-                    {formatMoney(item.unitPriceBdt * item.quantity, currency)}
+                    {formatMoney(item.unitPriceBdt * item.quantity, currency, settings)}
                   </div>
                 </div>
 
@@ -116,13 +115,13 @@ export function CartPage() {
               <div className="flex justify-between text-sm text-slate-600 dark:text-slate-300">
                 <span>{language === 'bn' ? 'সাবটোটাল' : 'Subtotal'}</span>
                 <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
-                  {formatMoney(subtotalBdt, currency)}
+                  {formatMoney(subtotalBdt, currency, settings)}
                 </span>
               </div>
               <div className="text-xs text-emerald-700 dark:text-emerald-400">
                 {language === 'bn'
-                  ? 'পেমেন্ট স্যান্ডবক্স / টেস্ট মোডে চলে।'
-                  : 'Checkout runs in Sandbox Mode — no real charges.'}
+                  ? 'পেমেন্ট স্যান্ডবক্স / টেস্ট মোডে চলে। চূড়ান্ত মূল্য চেকআউটে যাচাই করা হবে।'
+                  : 'Sandbox Mode — final pricing and stock are re-verified at checkout.'}
               </div>
               <button
                 type="button"

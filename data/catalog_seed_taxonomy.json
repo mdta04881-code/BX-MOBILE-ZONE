@@ -1,0 +1,194 @@
+{
+  "schemaVersion": "2.0.0",
+  "marketplace": "BX MOBILE ZONE",
+  "model": "single_owner_direct_marketplace",
+  "researchedAt": "2026-12-27",
+  "sources": [
+    {
+      "domain": "sunnypointpresent.com",
+      "accessibleVia": "public_search_index",
+      "limitations": "Direct crawling unavailable; structure synthesized from publicly indexed navigation and department headings only. No copyrighted text, logos, prices, stock, or images copied. Unauthorized bypass/FRP/iCloud/IMEI-alteration items intentionally excluded."
+    },
+    {
+      "domain": "gsmalo.org",
+      "accessibleVia": "public_search_index",
+      "limitations": "Direct crawling unavailable; structure synthesized from publicly indexed service hubs only. No copyrighted text, logos, prices, stock, or images copied. Unauthorized bypass/IMEI-repair items intentionally excluded."
+    }
+  ],
+  "policyNote": "Only lawful, authorized digital/mobile products and services are permitted. Stolen-device unlocking, IMEI alteration, FRP/MDM/iCloud bypass, fake engagement, and unauthorized account access are excluded.",
+  "categories": [
+    {
+      "id": "mobile-accessories",
+      "nameEn": "Mobile Accessories",
+      "nameBn": "মোবাইল অ্যাক্সেসরিজ",
+      "provenance": "proposed_category",
+      "subcategories": [
+        "Mobile Covers and Cases",
+        "Screen Protectors and Glass",
+        "Chargers and Adapters",
+        "Data and Charging Cables",
+        "OTG and Connectivity Accessories",
+        "Power Banks",
+        "Earbuds and TWS",
+        "Headphones",
+        "Other Mobile Accessories"
+      ]
+    },
+    {
+      "id": "imei-device-info",
+      "nameEn": "IMEI & Device Information",
+      "nameBn": "IMEI ও ডিভাইস তথ্য সেবা",
+      "provenance": "verified_reference_structure",
+      "subcategories": [
+        "IMEI Status and Warranty Checks",
+        "Device Model and Specification Checks",
+        "Carrier and Network Compatibility Checks",
+        "Serial Number Information",
+        "Device Information Reports"
+      ]
+    },
+    {
+      "id": "mobile-software-support",
+      "nameEn": "Mobile Software & Support",
+      "nameBn": "মোবাইল সফটওয়্যার ও সাপোর্ট",
+      "provenance": "verified_reference_structure",
+      "subcategories": [
+        "Android Software Services",
+        "iPhone and iPad Support",
+        "Firmware and Software Updates",
+        "Official Account Recovery Assistance",
+        "Authorized Device Troubleshooting",
+        "Legitimate Network Compatibility Support"
+      ]
+    },
+    {
+      "id": "tool-rental",
+      "nameEn": "Tool Rental Services",
+      "nameBn": "টুল রেন্টাল সার্ভিসেস",
+      "provenance": "verified_reference_structure",
+      "subcategories": [
+        "UnlockTool Rental",
+        "Android Multi Tool Rental",
+        "DFT Pro Rental",
+        "Chimera Tool Rental",
+        "TFM Tool Rental",
+        "Other Verified Tool Rental",
+        "Rental Duration Options"
+      ]
+    },
+    {
+      "id": "tool-activation",
+      "nameEn": "Tool Activation & Licenses",
+      "nameBn": "টুল অ্যাক্টিভেশন ও লাইসেন্স",
+      "provenance": "verified_reference_structure",
+      "subcategories": [
+        "Software License Activation",
+        "Renewal and Subscription",
+        "Official Tool Activation",
+        "Digital License Management"
+      ]
+    },
+    {
+      "id": "tool-credits",
+      "nameEn": "Tool Credits & Top-ups",
+      "nameBn": "টুল ক্রেডিট ও টপ-আপ",
+      "provenance": "verified_reference_structure",
+      "subcategories": [
+        "Server Credits",
+        "Box and Dongle Credits",
+        "Software Credits",
+        "Credit Packages",
+        "Authorized Account Top-ups"
+      ]
+    },
+    {
+      "id": "flashing-repair-tools",
+      "nameEn": "Mobile Flashing & Repair Tools",
+      "nameBn": "ফ্ল্যাশিং ও রিপেয়ার টুলস",
+      "provenance": "verified_reference_structure",
+      "subcategories": [
+        "Android Flashing Tools",
+        "Samsung Tools",
+        "Xiaomi Tools",
+        "Vivo and Oppo Tools",
+        "Tecno, Infinix and Itel Tools",
+        "Other Supported Brands"
+      ]
+    },
+    {
+      "id": "hardware-boxes-dongles",
+      "nameEn": "Hardware Tools, Boxes & Dongles",
+      "nameBn": "হার্ডওয়্যার টুলস, বক্স ও ডংগল",
+      "provenance": "verified_reference_structure",
+      "subcategories": [
+        "Mobile Repair Boxes",
+        "Programming Devices",
+        "Authorized Dongles",
+        "Diagnostic Hardware",
+        "Repair Equipment"
+      ]
+    },
+    {
+      "id": "schematic-resources",
+      "nameEn": "Schematic & Repair Resources",
+      "nameBn": "স্কিম্যাটিক ও রিপেয়ার রিসোর্স",
+      "provenance": "verified_reference_structure",
+      "subcategories": [
+        "Schematic Diagrams",
+        "PCB Layout Resources",
+        "Repair Documentation",
+        "Authorized Firmware Resources",
+        "Technical Reference Files"
+      ]
+    },
+    {
+      "id": "firmware-files",
+      "nameEn": "Firmware & File Services",
+      "nameBn": "ফার্মওয়্যার ও ফাইল সার্ভিস",
+      "provenance": "verified_reference_structure",
+      "subcategories": [
+        "Official Firmware Downloads",
+        "Stock ROM and Recovery Files",
+        "Device Software Packages",
+        "Verified File Services"
+      ]
+    },
+    {
+      "id": "smartphones-tablets",
+      "nameEn": "Smartphones & Tablets",
+      "nameBn": "স্মার্টফোন ও ট্যাবলেট",
+      "provenance": "proposed_category",
+      "subcategories": [
+        "New Smartphones",
+        "Used Smartphones",
+        "Android Devices",
+        "iPhones",
+        "Tablets and iPads",
+        "Device Buy/Sell Listings"
+      ]
+    },
+    {
+      "id": "computers-digital",
+      "nameEn": "Computers & Digital Equipment",
+      "nameBn": "কম্পিউটার ও ডিজিটাল সরঞ্জাম",
+      "provenance": "proposed_category",
+      "subcategories": [
+        "Laptops & Workstations",
+        "PC & Bench Accessories",
+        "Storage & Networking Gear"
+      ]
+    },
+    {
+      "id": "authorized-digital-services",
+      "nameEn": "Authorized Digital Services",
+      "nameBn": "অনুমোদিত ডিজিটাল সার্ভিসেস",
+      "provenance": "proposed_category",
+      "subcategories": [
+        "Social Media Management",
+        "Content Planning & Analytics",
+        "Authorized Digital Account Setup",
+        "Official Advertising Campaigns"
+      ]
+    }
+  ]
+}

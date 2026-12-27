@@ -8,7 +8,7 @@ import { CategoryIcon } from './CategoryIcon.tsx';
 import type { ServiceRecord } from '../types/marketplace.ts';
 
 export function ServiceCard({ service }: { service: ServiceRecord }) {
-  const { language, currency, categories, navigate } = useApp();
+  const { language, currency, categories, settings, navigate } = useApp();
   const title = language === 'bn' && service.titleBn ? service.titleBn : service.titleEn;
   const catName = getCategoryDisplayName(categories, service.categoryId, language);
   const treeCat = findCategoryInTree(service.categoryId);
@@ -22,7 +22,7 @@ export function ServiceCard({ service }: { service: ServiceRecord }) {
 
   return (
     <article
-      onClick={() => navigate({ page: 'service-detail', serviceId: service.id })}
+      onClick={() => navigate({ page: 'service-detail', slug: service.slug || service.id })}
       className="group liquid-glass rounded-xl overflow-hidden flex flex-col cursor-pointer transition-all hover:border-blue-500/50 hover:-translate-y-0.5"
     >
       <div className="relative h-44 overflow-hidden bg-slate-100 dark:bg-slate-900">
@@ -30,6 +30,7 @@ export function ServiceCard({ service }: { service: ServiceRecord }) {
           <img
             src={service.imageUrl}
             alt={title}
+            loading="lazy"
             className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
           />
         ) : (
@@ -50,7 +51,7 @@ export function ServiceCard({ service }: { service: ServiceRecord }) {
             {title}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-            {service.providerName} · {service.subcategory}
+            BX MOBILE ZONE · {service.subcategory}
           </p>
         </div>
 
@@ -58,7 +59,7 @@ export function ServiceCard({ service }: { service: ServiceRecord }) {
           <div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">{t(language, 'startingAt')}</div>
             <div className="font-display font-bold text-lg text-slate-900 dark:text-white tabular-nums">
-              {formatMoney(service.basePriceBdt, currency)}
+              {formatMoney(service.basePriceBdt, currency, settings)}
             </div>
           </div>
           <div className="text-right text-xs text-slate-500 dark:text-slate-400 space-y-0.5">
@@ -70,7 +71,7 @@ export function ServiceCard({ service }: { service: ServiceRecord }) {
             ) : null}
             <div className="flex items-center gap-1 justify-end tabular-nums">
               <Clock className="w-3 h-3" />
-              <span>{service.deliveryDays} {t(language, 'deliveryDays')}</span>
+              <span>{service.durationLabel || `${service.deliveryDays} ${t(language, 'deliveryDays')}`}</span>
             </div>
           </div>
         </div>

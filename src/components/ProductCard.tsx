@@ -4,21 +4,20 @@ import { useApp } from '../context/AppContext.tsx';
 import { useCart } from '../context/CartContext.tsx';
 import { formatMoney } from '../lib/currency.ts';
 import { findCategoryInTree, getCategoryDisplayName } from '../lib/catalogTree.ts';
+import { computeEffectiveProductPrice } from '../lib/firestoreApi.ts';
 import { CategoryIcon } from './CategoryIcon.tsx';
 import type { ProductRecord } from '../types/marketplace.ts';
 
 export function ProductCard({ product }: { product: ProductRecord }) {
-  const { language, currency, categories, navigate, showToast } = useApp();
+  const { language, currency, categories, settings, navigate, showToast } = useApp();
   const { addToCart } = useCart();
 
   const title = language === 'bn' && product.titleBn ? product.titleBn : product.titleEn;
   const catName = getCategoryDisplayName(categories, product.categoryId, language);
   const treeCat = findCategoryInTree(product.categoryId);
   const primaryImage = product.imageUrls?.[0];
-  const discounted =
-    product.discountPercent && product.discountPercent > 0
-      ? Math.round(product.priceBdt * (1 - product.discountPercent / 100))
-      : product.priceBdt;
+  const { unitPriceBdt } = computeEffectiveProductPrice(product);
+  const hasDiscount = unitPriceBdt < product.priceBdt;
 
   const availabilityLabel =
     product.availability === 'in_stock'
@@ -38,18 +37,16 @@ export function ProductCard({ product }: { product: ProductRecord }) {
       itemType: product.itemType,
       title: product.titleEn,
       categoryId: product.categoryId,
-      unitPriceBdt: discounted,
+      unitPriceBdt,
       quantity: 1,
       imageUrl: primaryImage,
-      providerId: product.providerId || 'bx_official',
-      providerName: product.providerName || 'BX MOBILE ZONE',
     });
     showToast(language === 'bn' ? 'কার্টে যোগ করা হয়েছে।' : 'Added to cart.');
   };
 
   return (
     <article
-      onClick={() => navigate({ page: 'product-detail', productId: product.id })}
+      onClick={() => navigate({ page: 'product-detail', slug: product.slug || product.id })}
       className="group liquid-glass rounded-xl overflow-hidden flex flex-col cursor-pointer transition-all hover:border-blue-500/50 hover:-translate-y-0.5"
     >
       <div className="relative h-44 overflow-hidden bg-slate-100 dark:bg-slate-900">
@@ -57,6 +54,7 @@ export function ProductCard({ product }: { product: ProductRecord }) {
           <img
             src={primaryImage}
             alt={title}
+            loading="lazy"
             className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
           />
         ) : (
@@ -78,7 +76,7 @@ export function ProductCard({ product }: { product: ProductRecord }) {
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
             <Package className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{product.brand || product.providerName || 'BX MOBILE ZONE'}</span>
+            <span className="truncate">{product.brand || 'BX MOBILE ZONE'}</span>
           </p>
         </div>
 
@@ -87,13 +85,13 @@ export function ProductCard({ product }: { product: ProductRecord }) {
             <div className="text-[11px] text-slate-500 dark:text-slate-400">{availabilityLabel}</div>
             <div className="flex items-baseline gap-1.5">
               <span className="font-display font-bold text-lg text-slate-900 dark:text-white tabular-nums">
-                {formatMoney(discounted, currency)}
+                {formatMoney(unitPriceBdt, currency, settings)}
               </span>
-              {product.discountPercent && product.discountPercent > 0 ? (
+              {hasDiscount && (
                 <span className="text-xs line-through text-slate-400 tabular-nums">
-                  {formatMoney(product.priceBdt, currency)}
+                  {formatMoney(product.priceBdt, currency, settings)}
                 </span>
-              ) : null}
+              )}
             </div>
           </div>
           <button

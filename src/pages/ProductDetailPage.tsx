@@ -1,18 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Heart, ShoppingCart, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Heart, ShoppingCart, ShieldCheck, Star } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { useCart } from '../context/CartContext.tsx';
-import { addToWishlist, fetchProductById, fetchUserWishlist, removeFromWishlist } from '../lib/firestoreApi.ts';
+import {
+  addToWishlist,
+  computeEffectiveProductPrice,
+  fetchItemReviews,
+  fetchProductByIdOrSlug,
+  fetchUserWishlist,
+  removeFromWishlist,
+} from '../lib/firestoreApi.ts';
 import { findCategoryInTree, getCategoryDisplayName } from '../lib/catalogTree.ts';
 import { formatMoney } from '../lib/currency.ts';
 import { t } from '../lib/i18n.ts';
 import { CategoryIcon } from '../components/CategoryIcon.tsx';
-import type { ProductRecord } from '../types/marketplace.ts';
+import { ProductCard } from '../components/ProductCard.tsx';
+import type { ProductRecord, ReviewRecord } from '../types/marketplace.ts';
 
-export function ProductDetailPage({ productId }: { productId: string }) {
-  const { language, currency, categories, firebaseUser, navigate, showToast } = useApp();
+export function ProductDetailPage({ productSlug }: { productSlug: string }) {
+  const { language, currency, categories, products, settings, firebaseUser, navigate, showToast } = useApp();
   const { addToCart } = useCart();
   const [product, setProduct] = useState<ProductRecord | null>(null);
+  const [reviews, setReviews] = useState<ReviewRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeImage, setActiveImage] = useState(0);
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
@@ -23,13 +32,24 @@ export function ProductDetailPage({ productId }: { productId: string }) {
   useEffect(() => {
     let mounted = true;
     setLoading(true);
-    fetchProductById(productId)
-      .then((res) => {
-        if (mounted) {
-          setProduct(res);
-          setActiveImage(0);
-          setSelectedVariantIdx(0);
-          setSelectedRentalIdx(0);
+    fetchProductByIdOrSlug(productSlug)
+      .then(async (res) => {
+        if (!mounted) return;
+        setProduct(res);
+        setActiveImage(0);
+        setSelectedVariantIdx(0);
+        setSelectedRentalIdx(0);
+        if (res) {
+          const revs = await fetchItemReviews(res.id);
+          if (mounted) setReviews(revs);
+          try {
+            const raw = localStorage.getItem('bx_recent_products');
+            const prev: string[] = raw ? JSON.parse(raw) : [];
+            const next = [res.id, ...prev.filter((id) => id !== res.id)].slice(0, 8);
+            localStorage.setItem('bx_recent_products', JSON.stringify(next));
+          } catch {
+            // ignore storage errors
+          }
         }
       })
       .catch(() => {})
@@ -39,7 +59,7 @@ export function ProductDetailPage({ productId }: { productId: string }) {
     return () => {
       mounted = false;
     };
-  }, [productId]);
+  }, [productSlug]);
 
   useEffect(() => {
     if (!firebaseUser || !product) {
@@ -68,7 +88,7 @@ export function ProductDetailPage({ productId }: { productId: string }) {
         </h1>
         <button
           type="button"
-          onClick={() => navigate({ page: 'services' })}
+          onClick={() => navigate({ page: 'shop' })}
           className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
@@ -84,20 +104,13 @@ export function ProductDetailPage({ productId }: { productId: string }) {
   const treeCat = findCategoryInTree(product.categoryId);
   const activeVariant = product.variants?.[selectedVariantIdx];
   const activeRental = product.rentalDurations?.[selectedRentalIdx];
-  const baseUnitPrice = activeRental
-    ? activeRental.priceBdt
-    : activeVariant
-      ? activeVariant.priceBdt
-      : product.priceBdt;
-  const finalUnitPrice =
-    !activeRental && !activeVariant && product.discountPercent && product.discountPercent > 0
-      ? Math.round(baseUnitPrice * (1 - product.discountPercent / 100))
-      : baseUnitPrice;
   const variantLabel = activeRental
     ? `${activeRental.label} (${activeRental.hours}h)`
     : activeVariant
       ? activeVariant.label
       : undefined;
+  const { unitPriceBdt } = computeEffectiveProductPrice(product, variantLabel);
+  const related = products.filter((p) => p.id !== product.id && p.categoryId === product.categoryId).slice(0, 4);
 
   const handleAdd = (goCheckout: boolean) => {
     if (product.availability === 'out_of_stock') return;
@@ -108,11 +121,9 @@ export function ProductDetailPage({ productId }: { productId: string }) {
       title: product.titleEn,
       categoryId: product.categoryId,
       variantLabel,
-      unitPriceBdt: finalUnitPrice,
+      unitPriceBdt,
       quantity: qty,
       imageUrl: images[0],
-      providerId: product.providerId || 'bx_official',
-      providerName: product.providerName || 'BX MOBILE ZONE',
     });
     showToast(language === 'bn' ? 'কার্টে যোগ হয়েছে।' : 'Added to cart.');
     if (goCheckout) navigate({ page: 'checkout' });
@@ -132,7 +143,7 @@ export function ProductDetailPage({ productId }: { productId: string }) {
         itemId: product.id,
         itemType: 'product',
         title: product.titleEn,
-        priceBdt: finalUnitPrice,
+        priceBdt: unitPriceBdt,
         imageUrl: images[0],
       });
       setSavedDocId(`product_${product.id}`);
@@ -141,10 +152,10 @@ export function ProductDetailPage({ productId }: { productId: string }) {
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-8">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-12">
       <button
         type="button"
-        onClick={() => navigate({ page: 'services', category: product.categoryId })}
+        onClick={() => navigate({ page: 'category-detail', slug: product.categoryId })}
         className="inline-flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer"
       >
         <ArrowLeft className="w-4 h-4" />
@@ -152,7 +163,6 @@ export function ProductDetailPage({ productId }: { productId: string }) {
       </button>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Gallery */}
         <div className="lg:col-span-6 space-y-3">
           <div className="liquid-glass rounded-2xl overflow-hidden aspect-[4/3] flex items-center justify-center bg-slate-100 dark:bg-slate-900">
             {images[activeImage] ? (
@@ -174,14 +184,13 @@ export function ProductDetailPage({ productId }: { productId: string }) {
                     idx === activeImage ? 'border-blue-600 dark:border-cyan-400' : 'border-transparent opacity-70 hover:opacity-100'
                   }`}
                 >
-                  <img src={url} alt={`${title} ${idx + 1}`} className="w-full h-full object-cover" />
+                  <img src={url} alt={`${title} ${idx + 1}`} loading="lazy" className="w-full h-full object-cover" />
                 </button>
               ))}
             </div>
           )}
         </div>
 
-        {/* Info & Purchase Panel */}
         <div className="lg:col-span-6 space-y-5">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -193,8 +202,7 @@ export function ProductDetailPage({ productId }: { productId: string }) {
               {title}
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              {product.providerName || 'BX MOBILE ZONE'}
-              {product.subcategoryName ? ` · ${product.subcategoryName}` : ''}
+              BX MOBILE ZONE {product.subcategoryName ? `· ${product.subcategoryName}` : ''}
             </p>
           </div>
 
@@ -204,11 +212,11 @@ export function ProductDetailPage({ productId }: { productId: string }) {
                 <div className="text-xs text-slate-500 dark:text-slate-400">{language === 'bn' ? 'মূল্য' : 'Price'}</div>
                 <div className="flex items-baseline gap-2">
                   <span className="font-display font-bold text-3xl text-slate-900 dark:text-white tabular-nums">
-                    {formatMoney(finalUnitPrice, currency)}
+                    {formatMoney(unitPriceBdt, currency, settings)}
                   </span>
-                  {finalUnitPrice < baseUnitPrice && (
+                  {!activeRental && !activeVariant && unitPriceBdt < product.priceBdt && (
                     <span className="text-sm line-through text-slate-400 tabular-nums">
-                      {formatMoney(baseUnitPrice, currency)}
+                      {formatMoney(product.priceBdt, currency, settings)}
                     </span>
                   )}
                 </div>
@@ -242,7 +250,7 @@ export function ProductDetailPage({ productId }: { productId: string }) {
                       }`}
                     >
                       <div>{opt.label}</div>
-                      <div className="tabular-nums opacity-80">{formatMoney(opt.priceBdt, currency)}</div>
+                      <div className="tabular-nums opacity-80">{formatMoney(opt.priceBdt, currency, settings)}</div>
                     </button>
                   ))}
                 </div>
@@ -266,7 +274,7 @@ export function ProductDetailPage({ productId }: { productId: string }) {
                           : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                       }`}
                     >
-                      {v.label} · {formatMoney(v.priceBdt, currency)}
+                      {v.label} · {formatMoney(v.priceBdt, currency, settings)}
                     </button>
                   ))}
                 </div>
@@ -326,7 +334,7 @@ export function ProductDetailPage({ productId }: { productId: string }) {
             <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70 space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span>{language === 'bn' ? 'ডেলিভারি সময়:' : 'Estimated delivery:'} {product.deliveryEstimate || 'Instant – 24 hours'}</span>
+                <span>{language === 'bn' ? 'ডেলিভারি সময়:' : 'Estimated delivery:'} {product.deliveryEstimate || 'Confirmed after order'}</span>
               </div>
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400 shrink-0" />
@@ -345,6 +353,44 @@ export function ProductDetailPage({ productId }: { productId: string }) {
           </div>
         </div>
       </div>
+
+      {/* Reviews */}
+      <section className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+        <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
+          Customer Reviews ({reviews.length})
+        </h2>
+        {reviews.length === 0 ? (
+          <p className="text-sm text-slate-500 dark:text-slate-400">No verified reviews submitted yet.</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {reviews.map((rev) => (
+              <div key={rev.id} className="liquid-glass rounded-xl p-5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-white">{rev.customerName}</span>
+                  <span className="inline-flex items-center gap-1 text-xs text-amber-500 tabular-nums">
+                    <Star className="w-3.5 h-3.5 fill-amber-400" />
+                    {rev.rating}.0
+                  </span>
+                </div>
+                <p className="text-sm text-slate-600 dark:text-slate-300">{rev.comment}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {related.length > 0 && (
+        <section className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+          <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
+            Related Products
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {related.map((item) => (
+              <ProductCard key={item.id} product={item} />
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

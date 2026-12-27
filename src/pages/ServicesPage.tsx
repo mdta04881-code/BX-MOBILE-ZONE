@@ -3,30 +3,35 @@ import { Search, SlidersHorizontal } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
 import { ServiceCard } from '../components/ServiceCard.tsx';
+import { computeEffectiveProductPrice } from '../lib/firestoreApi.ts';
 import { getCategoryDisplayName } from '../lib/catalogTree.ts';
 import { t } from '../lib/i18n.ts';
 import type { AvailabilityStatus, ItemType, ProductRecord, ServiceRecord } from '../types/marketplace.ts';
 
 type UnifiedEntry =
-  | { kind: 'product'; data: ProductRecord; title: string; priceBdt: number; categoryId: string; rating: number; searchBlob: string }
-  | { kind: 'service'; data: ServiceRecord; title: string; priceBdt: number; categoryId: string; rating: number; searchBlob: string };
+  | { kind: 'product'; data: ProductRecord; title: string; priceBdt: number; categoryId: string; rating: number; searchBlob: string; isDeal: boolean }
+  | { kind: 'service'; data: ServiceRecord; title: string; priceBdt: number; categoryId: string; rating: number; searchBlob: string; isDeal: boolean };
 
 const PAGE_SIZE = 12;
 
 export function ServicesPage({
+  mode = 'all',
   initialCategory,
   initialSubcategory,
   initialQuery,
+  dealsOnly = false,
 }: {
+  mode?: 'all' | 'products' | 'services' | 'deals' | 'search';
   initialCategory?: string;
   initialSubcategory?: string;
   initialQuery?: string;
+  dealsOnly?: boolean;
 }) {
   const { categories, subcategories, products, services, language, navigate } = useApp();
   const [query, setQuery] = useState(initialQuery ?? '');
   const [categoryId, setCategoryId] = useState(initialCategory ?? '');
   const [subcategoryId, setSubcategoryId] = useState(initialSubcategory ?? '');
-  const [itemType, setItemType] = useState<'' | ItemType>('');
+  const [itemType, setItemType] = useState<'' | ItemType>(mode === 'services' ? 'service' : '');
   const [availability, setAvailability] = useState<'' | AvailabilityStatus>('');
   const [brandFilter, setBrandFilter] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
@@ -47,31 +52,43 @@ export function ServicesPage({
   }, [products]);
 
   const entries = useMemo<UnifiedEntry[]>(() => {
-    const list: UnifiedEntry[] = [
-      ...products.map((p) => ({
-        kind: 'product' as const,
-        data: p,
-        title: language === 'bn' && p.titleBn ? p.titleBn : p.titleEn,
-        priceBdt: p.discountPercent && p.discountPercent > 0 ? Math.round(p.priceBdt * (1 - p.discountPercent / 100)) : p.priceBdt,
-        categoryId: p.categoryId,
-        rating: 0,
-        searchBlob: `${p.titleEn} ${p.titleBn ?? ''} ${p.brand ?? ''} ${p.sku ?? ''} ${p.subcategoryName ?? ''} ${p.descriptionEn}`.toLowerCase(),
-      })),
-      ...services.map((s) => ({
-        kind: 'service' as const,
-        data: s,
-        title: language === 'bn' && s.titleBn ? s.titleBn : s.titleEn,
-        priceBdt: s.basePriceBdt,
-        categoryId: s.categoryId,
-        rating: s.ratingAvg ?? 0,
-        searchBlob: `${s.titleEn} ${s.titleBn ?? ''} ${s.providerName} ${s.subcategory} ${s.descriptionEn}`.toLowerCase(),
-      })),
-    ];
+    const prodEntries: UnifiedEntry[] =
+      mode === 'services'
+        ? []
+        : products.map((p) => {
+            const { unitPriceBdt } = computeEffectiveProductPrice(p);
+            return {
+              kind: 'product' as const,
+              data: p,
+              title: language === 'bn' && p.titleBn ? p.titleBn : p.titleEn,
+              priceBdt: unitPriceBdt,
+              categoryId: p.categoryId,
+              rating: 0,
+              isDeal: unitPriceBdt < p.priceBdt,
+              searchBlob: `${p.titleEn} ${p.titleBn ?? ''} ${p.brand ?? ''} ${p.sku ?? ''} ${p.subcategoryName ?? ''} ${(p.tags ?? []).join(' ')} ${p.descriptionEn}`.toLowerCase(),
+            };
+          });
 
+    const svcEntries: UnifiedEntry[] =
+      mode === 'products' || mode === 'deals' || dealsOnly
+        ? []
+        : services.map((s) => ({
+            kind: 'service' as const,
+            data: s,
+            title: language === 'bn' && s.titleBn ? s.titleBn : s.titleEn,
+            priceBdt: s.basePriceBdt,
+            categoryId: s.categoryId,
+            rating: s.ratingAvg ?? 0,
+            isDeal: false,
+            searchBlob: `${s.titleEn} ${s.titleBn ?? ''} ${s.subcategory} ${s.descriptionEn}`.toLowerCase(),
+          }));
+
+    const list = [...prodEntries, ...svcEntries];
     const q = query.trim().toLowerCase();
     const maxP = maxPrice ? Number(maxPrice) : Infinity;
 
     const filtered = list.filter((entry) => {
+      if ((mode === 'deals' || dealsOnly) && !entry.isDeal) return false;
       if (categoryId && entry.categoryId !== categoryId) return false;
       if (subcategoryId) {
         if (entry.kind === 'product') {
@@ -97,10 +114,21 @@ export function ServicesPage({
     else if (sortBy === 'price_desc') filtered.sort((a, b) => b.priceBdt - a.priceBdt);
     else if (sortBy === 'rating') filtered.sort((a, b) => b.rating - a.rating);
     return filtered;
-  }, [products, services, language, query, categoryId, subcategoryId, itemType, availability, brandFilter, maxPrice, sortBy, subcategories]);
+  }, [mode, dealsOnly, products, services, language, query, categoryId, subcategoryId, itemType, availability, brandFilter, maxPrice, sortBy, subcategories]);
 
   const totalPages = Math.max(1, Math.ceil(entries.length / PAGE_SIZE));
   const pagedEntries = entries.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const heading =
+    mode === 'products'
+      ? language === 'bn' ? 'পণ্য ও টুলস' : 'Products & Tools'
+      : mode === 'services'
+        ? language === 'bn' ? 'সার্ভিস ক্যাটালগ' : 'Services'
+        : mode === 'deals' || dealsOnly
+          ? language === 'bn' ? 'ডিসকাউন্ট ও বিশেষ অফার' : 'Deals & Discounts'
+          : mode === 'search'
+            ? language === 'bn' ? 'অনুসন্ধান ফলাফল' : 'Search BX MOBILE ZONE'
+            : language === 'bn' ? 'সম্পূর্ণ শপ ক্যাটালগ' : 'Shop All Products & Services';
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-6">
@@ -109,9 +137,7 @@ export function ServicesPage({
           <p className="text-xs font-semibold uppercase tracking-widest text-blue-600 dark:text-cyan-400">
             {categoryId ? getCategoryDisplayName(categories, categoryId, language) : t(language, 'allServices')}
           </p>
-          <h1 className="font-display font-bold text-3xl text-slate-900 dark:text-white">
-            {language === 'bn' ? 'মার্কেটপ্লেস ক্যাটালগ ও অনুসন্ধান' : 'Marketplace Catalog & Search'}
-          </h1>
+          <h1 className="font-display font-bold text-3xl text-slate-900 dark:text-white">{heading}</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {entries.length} {language === 'bn' ? 'টি ফলাফল পাওয়া গেছে' : 'published result(s)'}
           </p>
@@ -132,7 +158,7 @@ export function ServicesPage({
         </div>
       </div>
 
-      {/* Filters Toolbar */}
+      {/* Filters */}
       <div className="liquid-glass rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-center">
         <select
           value={categoryId}
@@ -244,12 +270,14 @@ export function ServicesPage({
         <div className="liquid-glass rounded-2xl p-12 text-center space-y-3">
           <SlidersHorizontal className="w-8 h-8 text-slate-400 mx-auto" />
           <h2 className="font-display font-semibold text-lg text-slate-900 dark:text-white">
-            {language === 'bn' ? 'কোনো প্রকাশিত লিস্টিং পাওয়া যায়নি' : 'No matching listings published yet'}
+            {mode === 'deals' || dealsOnly
+              ? language === 'bn' ? 'বর্তমানে কোনো ডিসকাউন্ট অফার নেই' : 'No active discount deals yet'
+              : language === 'bn' ? 'কোনো প্রকাশিত লিস্টিং পাওয়া যায়নি' : 'No matching listings published yet'}
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
             {language === 'bn'
-              ? 'ফিল্টার পরিবর্তন করে দেখুন অথবা সব ১৩টি ক্যাটাগরি ঘুরে দেখুন।'
-              : 'Try clearing your filters or browse our 13-category directory while admins publish new items.'}
+              ? 'ফিল্টার পরিবর্তন করুন অথবা সব ১৩টি ক্যাটাগরি ঘুরে দেখুন।'
+              : 'Try resetting your filters or browse our 13-category directory.'}
           </p>
           <div className="flex justify-center gap-2 pt-2">
             <button
@@ -272,7 +300,7 @@ export function ServicesPage({
               onClick={() => navigate({ page: 'categories' })}
               className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
             >
-              All 13 Categories
+              All Categories
             </button>
           </div>
         </div>

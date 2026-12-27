@@ -1,39 +1,55 @@
 import React, { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { sendResetEmail } from '../lib/firebase.ts';
+import { formatAuthError, registerWithEmail, sendResetEmail, signInWithEmail } from '../lib/firebase.ts';
 import { t } from '../lib/i18n.ts';
 
+/**
+ * Pure Customer Authentication screen.
+ * Contains ZERO admin login links, ZERO role selectors, and ZERO references to internal portals.
+ */
 export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot-password' }) {
-  const { language, signInGoogle, navigate, firebaseUser, resolvedRole, showToast } = useApp();
+  const { language, signInGoogle, navigate, firebaseUser, showToast } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [resetEmail, setResetEmail] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [resetSent, setResetSent] = useState(false);
 
   const handleGoogle = async () => {
     setBusy(true);
     setError(null);
     try {
-      const role = await signInGoogle();
-      navigate({ page: 'dashboard', section: role });
-    } catch {
-      setError('Sign-in was cancelled or blocked by your browser popup settings.');
+      await signInGoogle();
+      navigate({ page: 'account', section: 'overview' });
+    } catch (err) {
+      setError(formatAuthError(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleReset = async (e: React.FormEvent) => {
+  const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
     setBusy(true);
+    setError(null);
     try {
-      await sendResetEmail(resetEmail.trim());
-      setResetSent(true);
-      showToast('Password reset email requested.');
-    } catch {
-      setError('Could not send reset email. Check the email address and ensure Email/Password auth is enabled in Firebase Console.');
+      if (mode === 'forgot-password') {
+        await sendResetEmail(email.trim());
+        setResetSent(true);
+        showToast('Password reset email requested.');
+      } else if (mode === 'register') {
+        await registerWithEmail(email.trim(), password, displayName);
+        showToast('Account created successfully.');
+        navigate({ page: 'account', section: 'overview' });
+      } else {
+        await signInWithEmail(email.trim(), password);
+        showToast('Signed in successfully.');
+        navigate({ page: 'account', section: 'overview' });
+      }
+    } catch (err) {
+      setError(formatAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -49,10 +65,10 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot-passwo
           <p className="text-sm text-slate-600 dark:text-slate-400">{firebaseUser.email}</p>
           <button
             type="button"
-            onClick={() => navigate({ page: 'dashboard', section: resolvedRole })}
+            onClick={() => navigate({ page: 'account', section: 'overview' })}
             className="px-6 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold cursor-pointer transition-colors"
           >
-            Open Dashboard
+            Open My Account
           </button>
         </div>
       </div>
@@ -65,13 +81,13 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot-passwo
         <div className="space-y-2 text-center">
           <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
             {mode === 'register'
-              ? 'Create your account'
+              ? 'Create Customer Account'
               : mode === 'forgot-password'
                 ? 'Reset Password'
                 : 'Sign in to BX MOBILE ZONE'}
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            One unified account for orders, wishlist, provider tools, and authorized administration.
+            Track orders, manage saved addresses, wishlist, and support requests.
           </p>
         </div>
 
@@ -81,34 +97,8 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot-passwo
           </div>
         )}
 
-        {mode === 'forgot-password' ? (
-          <form onSubmit={handleReset} className="space-y-4">
-            <label className="block space-y-1.5 text-sm">
-              <span className="text-slate-700 dark:text-slate-300 font-medium">Account Email</span>
-              <input
-                required
-                type="email"
-                value={resetEmail}
-                onChange={(e) => setResetEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/70 px-3.5 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </label>
-            {resetSent && (
-              <p className="text-xs text-blue-600 dark:text-cyan-300">
-                If an email/password account exists, a reset link has been sent.
-              </p>
-            )}
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold cursor-pointer transition-colors"
-            >
-              Send Reset Link
-            </button>
-          </form>
-        ) : (
-          <div className="space-y-4">
+        {mode !== 'forgot-password' && (
+          <>
             <button
               type="button"
               disabled={busy}
@@ -117,51 +107,86 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot-passwo
             >
               {busy ? 'Connecting...' : t(language, 'signInWithGoogle')}
             </button>
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 p-4 text-xs text-slate-600 dark:text-slate-400 space-y-2 leading-relaxed">
-              <div className="flex items-center gap-2 text-slate-900 dark:text-slate-200 font-medium">
-                <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
-                <span>Verified Account Protection</span>
-              </div>
-              <p>
-                New Google Sign-In accounts always start as{' '}
-                <strong className="text-slate-900 dark:text-slate-200">Customer</strong>. Provider
-                and Super Admin privileges are never granted automatically on sign-in and require
-                server-verified database authorization.
-              </p>
-              <p className="text-slate-500 dark:text-slate-500">
-                To add Email/Password login as an additional method, enable Email/Password inside
-                the Firebase Console Authentication settings.
-              </p>
+            <div className="relative text-center text-[11px] text-slate-400 uppercase tracking-wider">
+              <span className="px-2 bg-transparent">or</span>
             </div>
-          </div>
+          </>
         )}
 
+        <form onSubmit={handleEmailAuth} className="space-y-4">
+          {mode === 'register' && (
+            <label className="block space-y-1.5 text-sm">
+              <span className="text-slate-700 dark:text-slate-300 font-medium">Full Name</span>
+              <input
+                required
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Your name"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/70 px-3.5 py-2.5 text-slate-900 dark:text-white"
+              />
+            </label>
+          )}
+          <label className="block space-y-1.5 text-sm">
+            <span className="text-slate-700 dark:text-slate-300 font-medium">Email Address</span>
+            <input
+              required
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/70 px-3.5 py-2.5 text-slate-900 dark:text-white"
+            />
+          </label>
+          {mode !== 'forgot-password' && (
+            <label className="block space-y-1.5 text-sm">
+              <span className="text-slate-700 dark:text-slate-300 font-medium">Password</span>
+              <input
+                required
+                minLength={6}
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Minimum 6 characters"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/70 px-3.5 py-2.5 text-slate-900 dark:text-white"
+              />
+            </label>
+          )}
+          {resetSent && (
+            <p className="text-xs text-blue-600 dark:text-cyan-300">
+              If an account exists for that email, a reset link has been sent.
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-sm font-semibold cursor-pointer hover:opacity-90"
+          >
+            {mode === 'register'
+              ? 'Create Account'
+              : mode === 'forgot-password'
+                ? 'Send Reset Link'
+                : 'Sign In with Email'}
+          </button>
+        </form>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 p-3.5 text-xs text-slate-600 dark:text-slate-400 flex items-start gap-2.5">
+          <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0 mt-0.5" />
+          <span>Your orders, wishlist, addresses, and account details remain private and encrypted in transit.</span>
+        </div>
+
         <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-          {mode !== 'login' && (
-            <button
-              type="button"
-              onClick={() => navigate({ page: 'login' })}
-              className="hover:text-slate-900 dark:hover:text-white cursor-pointer"
-            >
+          {mode !== 'login' ? (
+            <button type="button" onClick={() => navigate({ page: 'login' })} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">
               Back to Sign In
             </button>
-          )}
-          {mode === 'login' && (
-            <button
-              type="button"
-              onClick={() => navigate({ page: 'register' })}
-              className="hover:text-slate-900 dark:hover:text-white cursor-pointer"
-            >
+          ) : (
+            <button type="button" onClick={() => navigate({ page: 'register' })} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">
               Create account
             </button>
           )}
           {mode !== 'forgot-password' && (
-            <button
-              type="button"
-              onClick={() => navigate({ page: 'forgot-password' })}
-              className="hover:text-slate-900 dark:hover:text-white cursor-pointer"
-            >
+            <button type="button" onClick={() => navigate({ page: 'forgot-password' })} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">
               Forgot password?
             </button>
           )}

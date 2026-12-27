@@ -1,33 +1,88 @@
-import type { CurrencyCode } from '../types/marketplace.ts';
+import type { CurrencyCode, SiteSettingsRecord } from '../types/marketplace.ts';
 
-export const CURRENCY_CONFIG: Record<
-  CurrencyCode,
-  { symbol: string; label: string; rateFromBdt: number }
-> = {
-  BDT: { symbol: '৳', label: 'BDT', rateFromBdt: 1 },
-  USD: { symbol: '$', label: 'USD', rateFromBdt: 0.0083 },
-  EUR: { symbol: '€', label: 'EUR', rateFromBdt: 0.0077 },
-  GBP: { symbol: '£', label: 'GBP', rateFromBdt: 0.0066 },
-  INR: { symbol: '₹', label: 'INR', rateFromBdt: 0.7 },
-  AED: { symbol: 'د.إ', label: 'AED', rateFromBdt: 0.0306 },
+export const CURRENCY_CONFIG: Record<CurrencyCode, { symbol: string; label: string; locale: string }> = {
+  BDT: { symbol: '৳', label: 'BDT (৳)', locale: 'en-BD' },
+  USD: { symbol: '$', label: 'USD ($)', locale: 'en-US' },
+  EUR: { symbol: '€', label: 'EUR (€)', locale: 'de-DE' },
+  GBP: { symbol: '£', label: 'GBP (£)', locale: 'en-GB' },
+  INR: { symbol: '₹', label: 'INR (₹)', locale: 'en-IN' },
+  AED: { symbol: 'د.إ', label: 'AED (د.إ)', locale: 'en-AE' },
 };
 
 export const SUPPORTED_CURRENCIES: CurrencyCode[] = ['BDT', 'USD', 'EUR', 'GBP', 'INR', 'AED'];
 
-export function convertFromBdt(amountBdt: number, currency: CurrencyCode): number {
-  const rate = CURRENCY_CONFIG[currency]?.rateFromBdt ?? 1;
-  const converted = amountBdt * rate;
-  return currency === 'BDT' ? Math.round(converted) : Math.round(converted * 100) / 100;
+/**
+ * Formats an amount honestly without inventing exchange rates.
+ * If the Super Admin has explicitly enabled verified exchange rates in siteSettings,
+ * that configured rate is used; otherwise amounts are displayed in base BDT.
+ */
+export function convertFromBdt(
+  amountBdt: number,
+  currency: CurrencyCode,
+  settings?: SiteSettingsRecord | null,
+): { amount: number; displayCurrency: CurrencyCode; isConverted: boolean } {
+  if (currency === 'BDT') {
+    return { amount: Math.round(amountBdt), displayCurrency: 'BDT', isConverted: false };
+  }
+  const configuredRate = settings?.enableExchangeConversion
+    ? settings.verifiedRatesFromBdt?.[currency]
+    : undefined;
+  if (typeof configuredRate === 'number' && configuredRate > 0) {
+    return {
+      amount: Math.round(amountBdt * configuredRate * 100) / 100,
+      displayCurrency: currency,
+      isConverted: true,
+    };
+  }
+  return { amount: Math.round(amountBdt), displayCurrency: 'BDT', isConverted: false };
 }
 
-export function formatMoney(amountBdt: number, currency: CurrencyCode): string {
+export function formatMoney(
+  amountBdt: number,
+  currency: CurrencyCode = 'BDT',
+  settings?: SiteSettingsRecord | null,
+): string {
+  const { amount, displayCurrency } = convertFromBdt(amountBdt, currency, settings);
+  const cfg = CURRENCY_CONFIG[displayCurrency] ?? CURRENCY_CONFIG.BDT;
+  const formatted = new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: displayCurrency === 'BDT' ? 0 : 2,
+    maximumFractionDigits: displayCurrency === 'BDT' ? 0 : 2,
+  }).format(amount);
+  return `${cfg.symbol}${formatted}`;
+}
+
+export function formatCurrencyRaw(amount: number, currency: CurrencyCode = 'BDT'): string {
   const cfg = CURRENCY_CONFIG[currency] ?? CURRENCY_CONFIG.BDT;
-  const val = convertFromBdt(amountBdt, currency);
   const formatted = new Intl.NumberFormat('en-US', {
     minimumFractionDigits: currency === 'BDT' ? 0 : 2,
     maximumFractionDigits: currency === 'BDT' ? 0 : 2,
-  }).format(val);
+  }).format(amount);
   return `${cfg.symbol}${formatted}`;
+}
+
+export function formatDateLocalized(
+  dateInput: Date | string | number | { toDate?: () => Date } | undefined,
+  lang: 'en' | 'bn' = 'en',
+): string {
+  if (!dateInput) return '—';
+  let date: Date;
+  if (typeof dateInput === 'object') {
+    if ('toDate' in dateInput && typeof dateInput.toDate === 'function') {
+      date = dateInput.toDate();
+    } else if (dateInput instanceof Date) {
+      date = dateInput;
+    } else {
+      return '—';
+    }
+  } else {
+    date = new Date(dateInput);
+  }
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat(lang === 'bn' ? 'bn-BD' : 'en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(date);
 }
 
 export const SUPPORTED_COUNTRIES = [

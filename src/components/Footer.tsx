@@ -39,7 +39,7 @@ export function Footer() {
                 <li key={cat.id}>
                   <button
                     type="button"
-                    onClick={() => navigate({ page: 'services', category: cat.id })}
+                    onClick={() => navigate({ page: 'category-detail', slug: cat.slug || cat.id })}
                     className="hover:text-blue-600 dark:hover:text-cyan-400 transition-colors text-left cursor-pointer"
                   >
                     {language === 'bn' ? cat.nameBn || cat.nameEn : cat.nameEn}
@@ -63,9 +63,9 @@ export function Footer() {
               {t(language, 'footerCompany')}
             </h3>
             <ul className="space-y-2 text-sm text-slate-600 dark:text-slate-400">
+              <li><button type="button" onClick={() => navigate({ page: 'shop' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'navShop')}</button></li>
+              <li><button type="button" onClick={() => navigate({ page: 'deals' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'navDeals')}</button></li>
               <li><button type="button" onClick={() => navigate({ page: 'about' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'about')}</button></li>
-              <li><button type="button" onClick={() => navigate({ page: 'providers' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'navProviders')}</button></li>
-              <li><button type="button" onClick={() => navigate({ page: 'become-provider' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'navBecomeProvider')}</button></li>
               <li><button type="button" onClick={() => navigate({ page: 'track-order' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'navTrack')}</button></li>
               <li><button type="button" onClick={() => navigate({ page: 'contact' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'contact')}</button></li>
             </ul>
@@ -76,11 +76,11 @@ export function Footer() {
               {t(language, 'footerLegal')}
             </h3>
             <ul className="space-y-2 text-sm text-slate-600 dark:text-slate-400">
-              <li><button type="button" onClick={() => navigate({ page: 'help' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'helpCenter')}</button></li>
               <li><button type="button" onClick={() => navigate({ page: 'faq' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'faq')}</button></li>
               <li><button type="button" onClick={() => navigate({ page: 'terms' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'terms')}</button></li>
-              <li><button type="button" onClick={() => navigate({ page: 'privacy' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'privacy')}</button></li>
-              <li><button type="button" onClick={() => navigate({ page: 'refund' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'refund')}</button></li>
+              <li><button type="button" onClick={() => navigate({ page: 'privacy-policy' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'privacy')}</button></li>
+              <li><button type="button" onClick={() => navigate({ page: 'refund-policy' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'refund')}</button></li>
+              <li><button type="button" onClick={() => navigate({ page: 'shipping-policy' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'shipping')}</button></li>
             </ul>
 
             <div className="pt-3 flex flex-wrap items-center gap-2">
@@ -117,7 +117,7 @@ export function Footer() {
 
         <div className="mt-10 pt-6 border-t border-slate-200 dark:border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-500">
           <span>© {new Date().getFullYear()} BX MOBILE ZONE. All rights reserved.</span>
-          <span>Authorized & lawful mobile hardware, software tools, and digital services only.</span>
+          <span>Authorized &amp; lawful mobile hardware, software tools, and digital services only.</span>
         </div>
       </div>
     </footer>

@@ -1,35 +1,84 @@
-import type { AppRoute } from '../types/marketplace.ts';
+import type { AccountSection, AdminSection, AppRoute } from '../types/marketplace.ts';
+
+const ACCOUNT_SECTIONS = new Set<AccountSection>([
+  'overview',
+  'profile',
+  'orders',
+  'order-detail',
+  'wishlist',
+  'cart',
+  'addresses',
+  'notifications',
+  'support',
+  'security',
+]);
+
+const ADMIN_SECTIONS = new Set<AdminSection>([
+  'login',
+  'dashboard',
+  'categories',
+  'products',
+  'services',
+  'orders',
+  'customers',
+  'payments',
+  'refunds',
+  'reviews',
+  'support',
+  'analytics',
+  'content',
+  'coupons',
+  'inventory',
+  'notifications',
+  'settings',
+  'audit-logs',
+]);
 
 export function routeToPath(route: AppRoute): string {
   switch (route.page) {
     case 'home':
       return '/';
+    case 'shop': {
+      const p = new URLSearchParams();
+      if (route.category) p.set('category', route.category);
+      if (route.subcategory) p.set('subcategory', route.subcategory);
+      if (route.query) p.set('q', route.query);
+      if (route.dealsOnly) p.set('deals', '1');
+      const qs = p.toString();
+      return qs ? `/shop?${qs}` : '/shop';
+    }
     case 'categories':
       return '/categories';
+    case 'category-detail':
+      return `/categories/${encodeURIComponent(route.slug)}`;
+    case 'products': {
+      const p = new URLSearchParams();
+      if (route.category) p.set('category', route.category);
+      if (route.query) p.set('q', route.query);
+      const qs = p.toString();
+      return qs ? `/products?${qs}` : '/products';
+    }
+    case 'product-detail':
+      return `/products/${encodeURIComponent(route.slug)}`;
     case 'services': {
-      const params = new URLSearchParams();
-      if (route.category) params.set('category', route.category);
-      if (route.subcategory) params.set('subcategory', route.subcategory);
-      if (route.query) params.set('q', route.query);
-      const qs = params.toString();
-      return qs ? `/catalog?${qs}` : '/catalog';
+      const p = new URLSearchParams();
+      if (route.category) p.set('category', route.category);
+      if (route.query) p.set('q', route.query);
+      const qs = p.toString();
+      return qs ? `/services?${qs}` : '/services';
     }
     case 'service-detail':
-      return `/services/${encodeURIComponent(route.serviceId)}`;
-    case 'product-detail':
-      return `/products/${encodeURIComponent(route.productId)}`;
+      return `/services/${encodeURIComponent(route.slug)}`;
+    case 'search':
+      return route.query ? `/search?q=${encodeURIComponent(route.query)}` : '/search';
+    case 'deals':
+      return '/deals';
     case 'cart':
-      return '/cart';
+      return '/account/cart';
     case 'checkout':
       return '/checkout';
     case 'order-confirmation':
       return `/orders/confirmation/${encodeURIComponent(route.orderNumber)}`;
-    case 'providers':
-      return '/providers';
-    case 'provider-profile':
-      return `/providers/${encodeURIComponent(route.providerId)}`;
-    case 'become-provider':
-      return '/become-provider';
     case 'booking':
       return `/booking/${encodeURIComponent(route.serviceId)}${route.packageIndex ? `?pkg=${route.packageIndex}` : ''}`;
     case 'track-order':
@@ -38,30 +87,33 @@ export function routeToPath(route: AppRoute): string {
       return '/about';
     case 'contact':
       return '/contact';
-    case 'help':
-      return '/help';
     case 'faq':
       return '/faq';
+    case 'privacy-policy':
+      return '/privacy-policy';
     case 'terms':
       return '/terms';
-    case 'privacy':
-      return '/privacy';
-    case 'refund':
-      return '/refund';
+    case 'refund-policy':
+      return '/refund-policy';
+    case 'shipping-policy':
+      return '/shipping-policy';
     case 'login':
       return '/login';
     case 'register':
       return '/register';
     case 'forgot-password':
       return '/forgot-password';
-    case 'dashboard': {
-      const base =
-        route.section === 'admin'
-          ? '/dashboard/admin'
-          : route.section === 'provider'
-            ? '/dashboard/provider'
-            : '/dashboard';
-      return route.tab ? `${base}?tab=${encodeURIComponent(route.tab)}` : base;
+    case 'account': {
+      if (route.section === 'overview') return '/account';
+      if (route.section === 'order-detail' && route.orderId) {
+        return `/account/orders/${encodeURIComponent(route.orderId)}`;
+      }
+      return `/account/${route.section}`;
+    }
+    case 'admin': {
+      return route.section === 'dashboard'
+        ? '/bx-control-center/dashboard'
+        : `/bx-control-center/${route.section}`;
     }
     default:
       return '/';
@@ -72,22 +124,57 @@ export function pathToRoute(pathname: string, search: string): AppRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search);
 
+  // Separate Super Admin Portal (/bx-control-center)
+  if (clean === '/bx-control-center') {
+    return { page: 'admin', section: 'dashboard' };
+  }
+  if (clean.startsWith('/bx-control-center/')) {
+    const seg = clean.slice('/bx-control-center/'.length).split('/')[0] as AdminSection;
+    if (ADMIN_SECTIONS.has(seg)) {
+      return { page: 'admin', section: seg };
+    }
+    return { page: 'admin', section: 'dashboard' };
+  }
+
+  // Public Customer Storefront
   if (clean === '/') return { page: 'home' };
+  if (clean === '/shop' || clean === '/catalog') {
+    return {
+      page: 'shop',
+      category: params.get('category') || undefined,
+      subcategory: params.get('subcategory') || undefined,
+      query: params.get('q') || undefined,
+      dealsOnly: params.get('deals') === '1',
+    };
+  }
   if (clean === '/categories') return { page: 'categories' };
-  if (clean === '/catalog' || clean === '/services') {
+  if (clean.startsWith('/categories/')) {
+    return { page: 'category-detail', slug: decodeURIComponent(clean.slice('/categories/'.length)) };
+  }
+  if (clean === '/products') {
+    return {
+      page: 'products',
+      category: params.get('category') || undefined,
+      query: params.get('q') || undefined,
+    };
+  }
+  if (clean.startsWith('/products/')) {
+    return { page: 'product-detail', slug: decodeURIComponent(clean.slice('/products/'.length)) };
+  }
+  if (clean === '/services') {
     return {
       page: 'services',
       category: params.get('category') || undefined,
-      subcategory: params.get('subcategory') || undefined,
       query: params.get('q') || undefined,
     };
   }
   if (clean.startsWith('/services/')) {
-    return { page: 'service-detail', serviceId: decodeURIComponent(clean.slice('/services/'.length)) };
+    return { page: 'service-detail', slug: decodeURIComponent(clean.slice('/services/'.length)) };
   }
-  if (clean.startsWith('/products/')) {
-    return { page: 'product-detail', productId: decodeURIComponent(clean.slice('/products/'.length)) };
+  if (clean === '/search') {
+    return { page: 'search', query: params.get('q') || undefined };
   }
+  if (clean === '/deals') return { page: 'deals' };
   if (clean === '/cart') return { page: 'cart' };
   if (clean === '/checkout') return { page: 'checkout' };
   if (clean.startsWith('/orders/confirmation/')) {
@@ -96,11 +183,6 @@ export function pathToRoute(pathname: string, search: string): AppRoute {
       orderNumber: decodeURIComponent(clean.slice('/orders/confirmation/'.length)),
     };
   }
-  if (clean === '/providers') return { page: 'providers' };
-  if (clean.startsWith('/providers/')) {
-    return { page: 'provider-profile', providerId: decodeURIComponent(clean.slice('/providers/'.length)) };
-  }
-  if (clean === '/become-provider') return { page: 'become-provider' };
   if (clean.startsWith('/booking/')) {
     return {
       page: 'booking',
@@ -113,24 +195,33 @@ export function pathToRoute(pathname: string, search: string): AppRoute {
   }
   if (clean === '/about') return { page: 'about' };
   if (clean === '/contact') return { page: 'contact' };
-  if (clean === '/help') return { page: 'help' };
-  if (clean === '/faq') return { page: 'faq' };
+  if (clean === '/faq' || clean === '/help') return { page: 'faq' };
+  if (clean === '/privacy-policy' || clean === '/privacy') return { page: 'privacy-policy' };
   if (clean === '/terms') return { page: 'terms' };
-  if (clean === '/privacy') return { page: 'privacy' };
-  if (clean === '/refund') return { page: 'refund' };
+  if (clean === '/refund-policy' || clean === '/refund') return { page: 'refund-policy' };
+  if (clean === '/shipping-policy') return { page: 'shipping-policy' };
+
+  // Customer Auth & Account
   if (clean === '/login') return { page: 'login' };
   if (clean === '/register') return { page: 'register' };
   if (clean === '/forgot-password') return { page: 'forgot-password' };
 
-  // Unified protected dashboard routes
-  if (clean === '/dashboard/admin' || clean.startsWith('/dashboard/admin/')) {
-    return { page: 'dashboard', section: 'admin', tab: params.get('tab') || undefined };
+  if (clean === '/account' || clean === '/dashboard') {
+    return { page: 'account', section: 'overview' };
   }
-  if (clean === '/dashboard/provider' || clean.startsWith('/dashboard/provider/')) {
-    return { page: 'dashboard', section: 'provider', tab: params.get('tab') || undefined };
+  if (clean.startsWith('/account/orders/')) {
+    return {
+      page: 'account',
+      section: 'order-detail',
+      orderId: decodeURIComponent(clean.slice('/account/orders/'.length)),
+    };
   }
-  if (clean === '/dashboard' || clean.startsWith('/dashboard/')) {
-    return { page: 'dashboard', section: 'customer', tab: params.get('tab') || undefined };
+  if (clean.startsWith('/account/')) {
+    const seg = clean.slice('/account/'.length).split('/')[0] as AccountSection;
+    if (ACCOUNT_SECTIONS.has(seg)) {
+      return { page: 'account', section: seg };
+    }
+    return { page: 'account', section: 'overview' };
   }
 
   return { page: 'home' };

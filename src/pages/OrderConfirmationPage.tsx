@@ -17,7 +17,7 @@ export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) 
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
             {language === 'bn'
-              ? 'আপনার অর্ডারটি স্যান্ডবক্স মোডে সংরক্ষিত হয়েছে এবং অ্যাডমিন রিভিউ/অ্যাসাইনমেন্টের জন্য প্রস্তুত।'
+              ? 'আপনার অর্ডারটি স্যান্ডবক্স মোডে সংরক্ষিত হয়েছে। কোনো লাইভ পেমেন্ট কাটা হয়নি।'
               : 'Your order and immutable item snapshot have been saved in Sandbox Mode. No live payment was charged.'}
           </p>
         </div>
@@ -42,11 +42,11 @@ export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) 
           </button>
           <button
             type="button"
-            onClick={() => navigate({ page: 'dashboard' })}
+            onClick={() => navigate({ page: 'account', section: 'orders' })}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
           >
             <LayoutDashboard className="w-4 h-4" />
-            {language === 'bn' ? 'আমার ড্যাশবোর্ড' : 'My Dashboard'}
+            {language === 'bn' ? 'আমার অর্ডারসমূহ' : 'My Orders'}
           </button>
         </div>
       </div>
