@@ -1,0 +1,6 @@
+{
+  "name": "BX MOBILE ZONE",
+  "description": "Global multi-vendor marketplace for mobile hardware repair, mobile software setup, and ethical social media services.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,332 @@
+{
+  "entities": {
+    "Category": {
+      "title": "Category",
+      "description": "Expandable marketplace main category supporting bilingual titles, icons, images, sorting, and publish state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameBn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "descriptionEn": { "type": "string", "maxLength": 500 },
+        "descriptionBn": { "type": "string", "maxLength": 600 },
+        "icon": { "type": "string", "maxLength": 60 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "order": { "type": "integer" },
+        "published": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "slug", "nameEn", "nameBn", "order", "active"]
+    },
+    "Subcategory": {
+      "title": "Subcategory",
+      "description": "Nested subcategory linked to a parent category and optional parent subcategory.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentId": { "type": "string", "maxLength": 100 },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameBn": { "type": "string", "maxLength": 160 },
+        "descriptionEn": { "type": "string", "maxLength": 400 },
+        "descriptionBn": { "type": "string", "maxLength": 500 },
+        "order": { "type": "integer" },
+        "published": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "categoryId", "nameEn", "order", "published"]
+    },
+    "RoleRecord": {
+      "title": "RoleRecord",
+      "description": "Server/admin managed role document for RBAC verification.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["customer", "provider", "admin"] },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account record with PII isolated from public views.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "country": { "type": "string", "maxLength": 80 },
+        "language": { "type": "string", "enum": ["en", "bn"] },
+        "currency": { "type": "string", "enum": ["BDT", "USD", "EUR", "GBP", "INR", "AED"] },
+        "role": { "type": "string", "enum": ["customer", "provider", "admin"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "language", "currency", "role", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Physical or digital marketplace item (accessories, tool rentals, licenses, credits, firmware, devices, digital equipment).",
+      "type": "object",
+      "properties": {
+        "titleEn": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "titleBn": { "type": "string", "maxLength": 160 },
+        "descriptionEn": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "descriptionBn": { "type": "string", "maxLength": 2200 },
+        "categoryId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subcategoryId": { "type": "string", "maxLength": 100 },
+        "subcategoryName": { "type": "string", "maxLength": 120 },
+        "itemType": { "type": "string", "enum": ["physical", "digital", "service", "rental", "credit", "license", "firmware"] },
+        "brand": { "type": "string", "maxLength": 80 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "priceBdt": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "stock": { "type": "integer" },
+        "lowStockThreshold": { "type": "integer" },
+        "availability": { "type": "string", "enum": ["in_stock", "out_of_stock", "preorder", "on_demand"] },
+        "deliveryEstimate": { "type": "string", "maxLength": 80 },
+        "imageUrls": { "type": "array" },
+        "variants": { "type": "array" },
+        "rentalDurations": { "type": "array" },
+        "providerId": { "type": "string", "maxLength": 128 },
+        "providerName": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["draft", "pending", "published", "archived", "rejected"] },
+        "published": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleEn", "descriptionEn", "categoryId", "itemType", "priceBdt", "availability", "status", "published", "createdAt", "updatedAt"]
+    },
+    "ProductVariant": {
+      "title": "ProductVariant",
+      "description": "Option variant (storage, rental duration, credit tier, color) linked to a product.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "priceBdt": { "type": "number" },
+        "stock": { "type": "integer" },
+        "sku": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["productId", "label", "priceBdt"]
+    },
+    "Service": {
+      "title": "Service",
+      "description": "Marketplace service listing across authorized categories.",
+      "type": "object",
+      "properties": {
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "providerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "categoryId": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "subcategory": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "titleEn": { "type": "string", "minLength": 4, "maxLength": 140 },
+        "titleBn": { "type": "string", "maxLength": 160 },
+        "descriptionEn": { "type": "string", "minLength": 10, "maxLength": 1600 },
+        "descriptionBn": { "type": "string", "maxLength": 1800 },
+        "basePriceBdt": { "type": "number" },
+        "deliveryDays": { "type": "integer" },
+        "serviceMode": { "type": "string", "enum": ["in-person", "remote", "hybrid"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["providerId", "providerName", "categoryId", "subcategory", "titleEn", "descriptionEn", "basePriceBdt", "deliveryDays", "serviceMode", "status", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order supporting multi-item snapshots and assigned provider lifecycle.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "providerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "serviceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "serviceTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "categoryId": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "packageName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "priceBdt": { "type": "number" },
+        "commissionBdt": { "type": "number" },
+        "currency": { "type": "string", "enum": ["BDT", "USD", "EUR", "GBP", "INR", "AED"] },
+        "displayAmount": { "type": "number" },
+        "bookingDate": { "type": "string", "maxLength": 32 },
+        "paymentMethod": { "type": "string", "enum": ["bkash_sandbox", "nagad_sandbox", "rocket_sandbox", "card_sandbox", "stripe_sandbox", "pay_on_completion"] },
+        "paymentStatus": { "type": "string", "enum": ["sandbox_pending", "sandbox_authorized", "refunded"] },
+        "paymentMode": { "type": "string", "enum": ["sandbox"] },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "assigned", "in_progress", "completed", "closed", "cancelled", "rejected", "disputed", "refunded"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNumber", "customerId", "customerName", "providerId", "providerName", "serviceId", "serviceTitle", "categoryId", "packageName", "priceBdt", "commissionBdt", "currency", "displayAmount", "bookingDate", "paymentMethod", "paymentStatus", "paymentMode", "status", "createdAt", "updatedAt"]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Immutable snapshot of a product or service item at checkout time.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemType": { "type": "string", "enum": ["physical", "digital", "service", "rental", "credit", "license", "firmware"] },
+        "titleSnapshot": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "variantSnapshot": { "type": "string", "maxLength": 120 },
+        "unitPriceBdt": { "type": "number" },
+        "quantity": { "type": "integer" },
+        "subtotalBdt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "customerId", "itemId", "itemType", "titleSnapshot", "unitPriceBdt", "quantity", "subtotalBdt", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Sandbox payment transaction reference tied to an order.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "method": { "type": "string", "enum": ["bkash_sandbox", "nagad_sandbox", "rocket_sandbox", "card_sandbox", "stripe_sandbox", "pay_on_completion"] },
+        "amountBdt": { "type": "number" },
+        "currency": { "type": "string", "enum": ["BDT", "USD", "EUR", "GBP", "INR", "AED"] },
+        "status": { "type": "string", "enum": ["sandbox_pending", "sandbox_authorized", "refunded"] },
+        "mode": { "type": "string", "enum": ["sandbox"] },
+        "reference": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "customerId", "method", "amountBdt", "currency", "status", "mode", "createdAt"]
+    },
+    "RefundRecord": {
+      "title": "RefundRecord",
+      "description": "Refund request and decision record managed by admin.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amountBdt": { "type": "number" },
+        "reason": { "type": "string", "minLength": 4, "maxLength": 400 },
+        "status": { "type": "string", "enum": ["requested", "approved", "processed", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "customerId", "amountBdt", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "ProviderAssignment": {
+      "title": "ProviderAssignment",
+      "description": "Admin-assigned task linking a verified provider to a customer order.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "providerId", "assignedBy", "createdAt"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "User-saved product or service item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemType": { "type": "string", "enum": ["product", "service"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "priceBdt": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "itemId", "itemType", "title", "priceBdt", "createdAt"]
+    },
+    "CommissionRecord": {
+      "title": "CommissionRecord",
+      "description": "Commission ledger record created for order accounting.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grossBdt": { "type": "number" },
+        "commissionBdt": { "type": "number" },
+        "netProviderBdt": { "type": "number" },
+        "ratePercent": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "providerId", "grossBdt", "commissionBdt", "netProviderBdt", "ratePercent", "createdAt"]
+    },
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Global site configuration, branding, SEO metadata, contacts, and policies.",
+      "type": "object",
+      "properties": {
+        "siteName": { "type": "string", "maxLength": 80 },
+        "logoUrl": { "type": "string", "maxLength": 400 },
+        "faviconUrl": { "type": "string", "maxLength": 400 },
+        "supportEmail": { "type": "string", "maxLength": 120 },
+        "supportPhone": { "type": "string", "maxLength": 40 },
+        "defaultCurrency": { "type": "string", "enum": ["BDT", "USD", "EUR", "GBP", "INR", "AED"] },
+        "defaultLanguage": { "type": "string", "enum": ["en", "bn"] },
+        "commissionPercent": { "type": "number" },
+        "heroTitleEn": { "type": "string", "maxLength": 160 },
+        "heroTitleBn": { "type": "string", "maxLength": 200 },
+        "announcementEn": { "type": "string", "maxLength": 260 },
+        "announcementBn": { "type": "string", "maxLength": 300 },
+        "seoDescription": { "type": "string", "maxLength": 300 },
+        "paymentMode": { "type": "string", "enum": ["sandbox"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultCurrency", "defaultLanguage", "commissionPercent", "paymentMode", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable admin audit record.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "targetType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 320 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "action", "targetType", "targetId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private user profiles." },
+    "/roles/{userId}": { "schema": { "$ref": "#/entities/RoleRecord" }, "description": "RBAC role documents." },
+    "/admins/{adminId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Existing admin lookup collection." },
+    "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Expandable main categories (A-M and custom)." },
+    "/subcategories/{subcategoryId}": { "schema": { "$ref": "#/entities/Subcategory" }, "description": "Nested subcategories." },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Marketplace physical & digital products, tool rentals, licenses, credits, firmware." },
+    "/productVariants/{variantId}": { "schema": { "$ref": "#/entities/ProductVariant" }, "description": "Product options and pricing variants." },
+    "/services/{serviceId}": { "schema": { "$ref": "#/entities/Service" }, "description": "Marketplace services." },
+    "/providers/{providerId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Public provider profiles (no PII)." },
+    "/providerApplications/{applicantId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Provider onboarding applications." },
+    "/providerAssignments/{assignmentId}": { "schema": { "$ref": "#/entities/ProviderAssignment" }, "description": "Admin order-to-provider assignments." },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Customer orders." },
+    "/orderItems/{orderItemId}": { "schema": { "$ref": "#/entities/OrderItem" }, "description": "Immutable order line-item snapshots." },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/PaymentRecord" }, "description": "Sandbox payment records." },
+    "/refunds/{refundId}": { "schema": { "$ref": "#/entities/RefundRecord" }, "description": "Refund request records." },
+    "/commissions/{commissionId}": { "schema": { "$ref": "#/entities/CommissionRecord" }, "description": "Order commission records." },
+    "/wishlists/{userId}/items/{itemId}": { "schema": { "$ref": "#/entities/WishlistItem" }, "description": "Customer saved wishlist items." },
+    "/reviews/{reviewId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Verified order reviews." },
+    "/payoutRequests/{payoutId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Provider payout requests." },
+    "/supportTickets/{ticketId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Support tickets and disputes." },
+    "/platformSettings/{settingId}": { "schema": { "$ref": "#/entities/SiteSettings" }, "description": "Legacy platform settings." },
+    "/siteSettings/{settingId}": { "schema": { "$ref": "#/entities/SiteSettings" }, "description": "Expanded branding, SEO, and site settings." },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable audit trail." }
+  }
+}
