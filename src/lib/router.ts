@@ -2,6 +2,7 @@ import type { AccountSection, AdminSection, AppRoute } from '../types/marketplac
 
 const ACCOUNT_SECTIONS = new Set<AccountSection>([
   'overview',
+  'wallet',
   'profile',
   'orders',
   'order-detail',
@@ -22,6 +23,7 @@ const ADMIN_SECTIONS = new Set<AdminSection>([
   'orders',
   'customers',
   'payments',
+  'deposits',
   'refunds',
   'reviews',
   'support',
@@ -73,6 +75,8 @@ export function routeToPath(route: AppRoute): string {
       return route.query ? `/search?q=${encodeURIComponent(route.query)}` : '/search';
     case 'deals':
       return '/deals';
+    case 'deposit':
+      return '/deposit';
     case 'cart':
       return '/account/cart';
     case 'checkout':
@@ -175,6 +179,7 @@ export function pathToRoute(pathname: string, search: string): AppRoute {
     return { page: 'search', query: params.get('q') || undefined };
   }
   if (clean === '/deals') return { page: 'deals' };
+  if (clean === '/deposit' || clean === '/wallet' || clean === '/add-funds') return { page: 'deposit' };
   if (clean === '/cart') return { page: 'cart' };
   if (clean === '/checkout') return { page: 'checkout' };
   if (clean.startsWith('/orders/confirmation/')) {

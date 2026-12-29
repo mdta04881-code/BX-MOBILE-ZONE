@@ -1,20 +1,12 @@
 import React, { useState } from 'react';
-import { Lock, ShieldCheck, Tag } from 'lucide-react';
+import { ShieldCheck, Tag } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { useCart } from '../context/CartContext.tsx';
 import { createMarketplaceOrder, validateCouponCode } from '../lib/firestoreApi.ts';
 import { formatMoney } from '../lib/currency.ts';
 import { t } from '../lib/i18n.ts';
+import { BdPaymentCheckout } from '../components/BdPaymentCheckout.tsx';
 import type { PaymentMethod } from '../types/marketplace.ts';
-
-const PAYMENT_OPTIONS: Array<{ id: PaymentMethod; label: string; note: string }> = [
-  { id: 'bkash_sandbox', label: 'bKash (Sandbox)', note: 'Test wallet flow — live merchant keys not connected' },
-  { id: 'nagad_sandbox', label: 'Nagad (Sandbox)', note: 'Test wallet flow — live merchant keys not connected' },
-  { id: 'rocket_sandbox', label: 'Rocket (Sandbox)', note: 'Test wallet flow — live merchant keys not connected' },
-  { id: 'card_sandbox', label: 'International Card (Sandbox)', note: 'No card number collected or stored' },
-  { id: 'stripe_sandbox', label: 'Stripe (Sandbox)', note: 'Test mode architecture ready for webhook keys' },
-  { id: 'pay_on_completion', label: 'Pay on Completion', note: 'Confirm order now, settle upon delivery/completion' },
-];
 
 export function CheckoutPage() {
   const { language, currency, settings, firebaseUser, profile, navigate, showToast } = useApp();
@@ -27,6 +19,8 @@ export function CheckoutPage() {
   const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discountBdt: number } | null>(null);
   const [couponMsg, setCouponMsg] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('bkash_sandbox');
+  const [senderNumber, setSenderNumber] = useState('');
+  const [trxId, setTrxId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -92,9 +86,27 @@ export function CheckoutPage() {
         serviceAddress,
         contactPhone,
         paymentMethod,
+        paymentSenderNumber: senderNumber.trim(),
+        paymentTrxId: trxId.trim(),
       });
+      try {
+        sessionStorage.setItem(
+          'bx_last_receipt',
+          JSON.stringify({
+            orderNumber: created.orderNumber,
+            paymentMethod,
+            amountBdt: created.totalBdt,
+            senderNumber: senderNumber.trim(),
+            trxId: trxId.trim().toUpperCase(),
+            customerName: profile?.displayName || firebaseUser.displayName || 'Customer',
+            date: new Date().toISOString().slice(0, 10),
+          }),
+        );
+      } catch {
+        // ignore storage restrictions
+      }
       clearCart();
-      showToast(language === 'bn' ? 'অর্ডার সফলভাবে সম্পন্ন হয়েছে!' : 'Order placed in Sandbox Mode!');
+      showToast(language === 'bn' ? 'অর্ডার সফলভাবে সম্পন্ন হয়েছে!' : 'Order placed successfully!');
       navigate({ page: 'order-confirmation', orderNumber: created.orderNumber });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to place order right now.');
@@ -187,34 +199,18 @@ export function CheckoutPage() {
             </div>
           </div>
 
-          <div className="liquid-glass rounded-xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display font-semibold text-base text-slate-900 dark:text-white">
-                {language === 'bn' ? 'পেমেন্ট পদ্ধতি (স্যান্ডবক্স মোড)' : 'Payment Method (Sandbox Mode)'}
-              </h2>
-              <Lock className="w-4 h-4 text-emerald-500" />
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              No card numbers, CVVs, or real charges are collected. Live merchant keys can be connected later.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-              {PAYMENT_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setPaymentMethod(opt.id)}
-                  className={`text-left rounded-xl border p-3 transition-colors cursor-pointer ${
-                    paymentMethod === opt.id
-                      ? 'border-blue-600 bg-blue-500/10'
-                      : 'border-slate-200 dark:border-slate-700 hover:border-blue-400/60'
-                  }`}
-                >
-                  <div className="text-sm font-semibold text-slate-900 dark:text-white">{opt.label}</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{opt.note}</div>
-                </button>
-              ))}
-            </div>
-          </div>
+          <BdPaymentCheckout
+            language={language}
+            currency={currency}
+            settings={settings}
+            totalBdt={totalBdt}
+            selected={paymentMethod}
+            onSelect={setPaymentMethod}
+            senderNumber={senderNumber}
+            onSenderNumberChange={setSenderNumber}
+            trxId={trxId}
+            onTrxIdChange={setTrxId}
+          />
         </div>
 
         <aside className="lg:col-span-5">

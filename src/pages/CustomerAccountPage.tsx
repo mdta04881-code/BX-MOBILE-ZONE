@@ -1,16 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
+  Download,
   Heart,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
   MapPin,
+  Plus,
   Shield,
   ShoppingBag,
   ShoppingCart,
   Trash2,
   User,
+  Wallet,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { useCart } from '../context/CartContext.tsx';
@@ -19,6 +22,7 @@ import {
   createRefundRequest,
   createSupportTicket,
   deleteUserAddress,
+  fetchCustomerDeposits,
   fetchCustomerOrders,
   fetchCustomerPayments,
   fetchCustomerRefunds,
@@ -37,6 +41,7 @@ import {
   updateOrderStatusWithHistory,
   updateUserPreferences,
 } from '../lib/firestoreApi.ts';
+import { downloadDepositReceiptHtml, getPaymentMethodLabel } from '../components/BdPaymentCheckout.tsx';
 import { formatDateLocalized, formatMoney, SUPPORTED_COUNTRIES, SUPPORTED_CURRENCIES } from '../lib/currency.ts';
 import { sendResetEmail } from '../lib/firebase.ts';
 import type {
@@ -51,6 +56,7 @@ import type {
   RefundRecord,
   SavedAddressRecord,
   SupportTicketRecord,
+  WalletDepositRecord,
   WishlistItemRecord,
 } from '../types/marketplace.ts';
 
@@ -77,6 +83,7 @@ export function CustomerAccountPage({ section, orderId }: { section: AccountSect
 
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [deposits, setDeposits] = useState<WalletDepositRecord[]>([]);
   const [refunds, setRefunds] = useState<RefundRecord[]>([]);
   const [wishlist, setWishlist] = useState<WishlistItemRecord[]>([]);
   const [addresses, setAddresses] = useState<SavedAddressRecord[]>([]);
@@ -108,9 +115,10 @@ export function CustomerAccountPage({ section, orderId }: { section: AccountSect
   const loadAll = async (uid: string) => {
     setLoading(true);
     try {
-      const [o, p, r, w, a, n, tks] = await Promise.all([
+      const [o, p, dp, r, w, a, n, tks] = await Promise.all([
         fetchCustomerOrders(uid),
         fetchCustomerPayments(uid),
+        fetchCustomerDeposits(uid),
         fetchCustomerRefunds(uid),
         fetchUserWishlist(uid),
         fetchUserAddresses(uid),
@@ -119,6 +127,7 @@ export function CustomerAccountPage({ section, orderId }: { section: AccountSect
       ]);
       setOrders(o);
       setPayments(p);
+      setDeposits(dp);
       setRefunds(r);
       setWishlist(w);
       setAddresses(a);
@@ -192,6 +201,7 @@ export function CustomerAccountPage({ section, orderId }: { section: AccountSect
 
   const navItems: Array<{ id: AccountSection; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'wallet', label: 'Wallet & Deposit', icon: <Wallet className="w-4 h-4" />, badge: deposits.filter((d) => d.status === 'pending').length || undefined },
     { id: 'orders', label: 'Orders', icon: <ShoppingBag className="w-4 h-4" />, badge: orders.length || undefined },
     { id: 'wishlist', label: 'Wishlist', icon: <Heart className="w-4 h-4" />, badge: wishlist.length || undefined },
     { id: 'cart', label: 'Cart', icon: <ShoppingCart className="w-4 h-4" />, badge: itemCount || undefined },
@@ -297,9 +307,9 @@ export function CustomerAccountPage({ section, orderId }: { section: AccountSect
             <div className="space-y-6">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {[
+                  { label: 'Wallet Balance', value: formatMoney(profile?.walletBalanceBdt ?? 0, currency, settings) },
                   { label: 'Orders', value: orders.length },
-                  { label: 'Payments', value: payments.length },
-                  { label: 'Wishlist', value: wishlist.length },
+                  { label: 'Deposits', value: deposits.length },
                   { label: 'Open Tickets', value: tickets.filter((x) => x.status !== 'closed').length },
                 ].map((stat) => (
                   <div key={stat.label} className="liquid-glass rounded-xl p-4 space-y-1">
@@ -349,6 +359,114 @@ export function CustomerAccountPage({ section, orderId }: { section: AccountSect
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!loading && section === 'wallet' && (
+            <div className="space-y-6">
+              <div className="liquid-glass rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-cyan-400">
+                    {language === 'bn' ? 'আমার ওয়ালেট ব্যালেন্স' : 'My Wallet Balance'}
+                  </p>
+                  <p className="font-display font-bold text-3xl text-slate-900 dark:text-white tabular-nums">
+                    {formatMoney(profile?.walletBalanceBdt ?? 0, currency, settings)}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {language === 'bn'
+                      ? 'অনুমোদিত ডিপোজিট সরাসরি আপনার ব্যালেন্সে যোগ হয়।'
+                      : 'Verified deposits are credited directly to your wallet balance.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate({ page: 'deposit' })}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  {language === 'bn' ? 'ব্যালেন্স ডিপোজিট করুন' : 'Deposit Funds'}
+                </button>
+              </div>
+
+              <div className="liquid-glass rounded-2xl p-6 space-y-4">
+                <h2 className="font-display font-bold text-lg text-slate-900 dark:text-white">
+                  {language === 'bn' ? 'ডিপোজিট ইতিহাস' : 'Deposit History'}
+                </h2>
+                {deposits.length === 0 ? (
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    {language === 'bn' ? 'এখনো কোনো ডিপোজিট রিকোয়েস্ট নেই।' : 'You have not submitted any deposit requests yet.'}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm text-left">
+                      <thead className="text-xs text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="py-2 pr-3">Deposit #</th>
+                          <th className="py-2 pr-3">Method</th>
+                          <th className="py-2 pr-3">TrxID</th>
+                          <th className="py-2 pr-3">Amount</th>
+                          <th className="py-2 pr-3">Status</th>
+                          <th className="py-2 text-right">Receipt</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70 text-xs">
+                        {deposits.map((d) => (
+                          <tr key={d.id}>
+                            <td className="py-3 pr-3 font-mono font-semibold text-blue-600 dark:text-cyan-400">
+                              {d.depositNumber}
+                              <div className="text-[10px] font-sans font-normal text-slate-500">
+                                {formatDateLocalized(d.createdAt, language)}
+                              </div>
+                            </td>
+                            <td className="py-3 pr-3">{getPaymentMethodLabel(d.method)}</td>
+                            <td className="py-3 pr-3 font-mono">
+                              <div>{d.trxId || '—'}</div>
+                              {d.senderNumber && <div className="text-[10px] text-slate-500">{d.senderNumber}</div>}
+                            </td>
+                            <td className="py-3 pr-3 font-mono font-bold tabular-nums">
+                              {formatMoney(d.amountBdt, currency, settings)}
+                            </td>
+                            <td className="py-3 pr-3">
+                              <span
+                                className={`inline-flex rounded border px-2 py-0.5 text-[10px] font-semibold capitalize ${
+                                  d.status === 'approved'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                    : d.status === 'rejected'
+                                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                                }`}
+                              >
+                                {d.status}
+                              </span>
+                              {d.adminNote && <div className="text-[10px] text-slate-500 mt-1">{d.adminNote}</div>}
+                            </td>
+                            <td className="py-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadDepositReceiptHtml({
+                                    depositNumber: d.depositNumber,
+                                    paymentMethod: d.method,
+                                    amountBdt: d.amountBdt,
+                                    senderNumber: d.senderNumber,
+                                    trxId: d.trxId,
+                                    customerName: d.customerName || profile?.displayName || 'Customer',
+                                    status: d.status,
+                                    date: formatDateLocalized(d.createdAt, 'en'),
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 text-blue-600 dark:text-cyan-400 hover:underline font-semibold cursor-pointer"
+                              >
+                                <Download className="w-3.5 h-3.5" /> HTML
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </div>

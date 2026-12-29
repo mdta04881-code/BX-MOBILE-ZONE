@@ -39,6 +39,7 @@ import {
   adminUpsertService,
   adminUpsertSubcategory,
   initializeCategoryTree,
+  seedFullStarterCatalog,
   type AdminSnapshot,
 } from '../../lib/firestoreApi.ts';
 import { uploadCatalogImage } from '../../lib/firebase.ts';
@@ -96,6 +97,19 @@ export function AdminCategoriesSection({ data, actorId, actorEmail, onRefresh, n
       notify('Default 13-category tree initialized in Firestore.');
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Failed to initialize category tree.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLoadStarterAll = async () => {
+    setBusy(true);
+    try {
+      const res = await seedFullStarterCatalog(actorId, actorEmail);
+      await onRefresh();
+      notify(`Loaded ${res.categories} categories, ${res.products} products, and ${res.services} services. Edit prices/stock anytime!`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : 'Failed to load starter catalog.');
     } finally {
       setBusy(false);
     }
@@ -215,8 +229,11 @@ export function AdminCategoriesSection({ data, actorId, actorEmail, onRefresh, n
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={busy} onClick={handleInitTree} className={BTN_PRIMARY}>
-            <FolderTree className="w-3.5 h-3.5" /> Initialize 13-Category Tree
+          <button type="button" disabled={busy} onClick={handleLoadStarterAll} className={BTN_PRIMARY}>
+            <Plus className="w-3.5 h-3.5" /> Load All Products &amp; Services (13 Categories)
+          </button>
+          <button type="button" disabled={busy} onClick={handleInitTree} className={BTN_SECONDARY}>
+            <FolderTree className="w-3.5 h-3.5" /> Categories Only
           </button>
           <button type="button" disabled={busy} onClick={handleImportTaxonomy} className={BTN_SECONDARY}>
             <Upload className="w-3.5 h-3.5" /> Import Seed Taxonomy

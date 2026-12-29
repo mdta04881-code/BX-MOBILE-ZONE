@@ -3,19 +3,11 @@ import { ArrowLeft, ShieldAlert } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { formatMoney } from '../lib/currency.ts';
 import { createMarketplaceOrder, fetchServiceByIdOrSlug } from '../lib/firestoreApi.ts';
+import { BdPaymentCheckout } from '../components/BdPaymentCheckout.tsx';
 import type { PaymentMethod, ServiceRecord } from '../types/marketplace.ts';
 
-const PAYMENT_OPTIONS: Array<{ id: PaymentMethod; label: string; note: string }> = [
-  { id: 'bkash_sandbox', label: 'bKash (Sandbox Test)', note: 'Simulated test authorization — no real charge' },
-  { id: 'nagad_sandbox', label: 'Nagad (Sandbox Test)', note: 'Simulated test authorization — no real charge' },
-  { id: 'rocket_sandbox', label: 'Rocket (Sandbox Test)', note: 'Simulated test authorization — no real charge' },
-  { id: 'card_sandbox', label: 'Debit / Credit Card (Sandbox)', note: 'Never collects or stores card numbers' },
-  { id: 'stripe_sandbox', label: 'Stripe Global (Sandbox)', note: 'Test gateway mode — no merchant account linked' },
-  { id: 'pay_on_completion', label: 'Pay on Completion', note: 'Confirm booking now, settle directly after service' },
-];
-
 export function BookingPage({ serviceId, packageIndex = 0 }: { serviceId: string; packageIndex?: number }) {
-  const { firebaseUser, profile, currency, settings, services, navigate, showToast } = useApp();
+  const { language, firebaseUser, profile, currency, settings, services, navigate, showToast } = useApp();
   const [service, setService] = useState<ServiceRecord | null>(
     () => services.find((s) => s.id === serviceId || s.slug === serviceId) ?? null,
   );
@@ -33,6 +25,8 @@ export function BookingPage({ serviceId, packageIndex = 0 }: { serviceId: string
   const [serviceAddress, setServiceAddress] = useState('');
   const [customerNotes, setCustomerNotes] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('bkash_sandbox');
+  const [senderNumber, setSenderNumber] = useState('');
+  const [trxId, setTrxId] = useState('');
 
   useEffect(() => {
     if (service) return;
@@ -132,8 +126,26 @@ export function BookingPage({ serviceId, packageIndex = 0 }: { serviceId: string
         serviceAddress,
         contactPhone,
         paymentMethod,
+        paymentSenderNumber: senderNumber.trim(),
+        paymentTrxId: trxId.trim(),
       });
-      showToast(`Order ${result.orderNumber} placed in sandbox mode.`);
+      try {
+        sessionStorage.setItem(
+          'bx_last_receipt',
+          JSON.stringify({
+            orderNumber: result.orderNumber,
+            paymentMethod,
+            amountBdt: result.totalBdt,
+            senderNumber: senderNumber.trim(),
+            trxId: trxId.trim().toUpperCase(),
+            customerName: profile?.displayName || firebaseUser.displayName || 'Customer',
+            date: new Date().toISOString().slice(0, 10),
+          }),
+        );
+      } catch {
+        // ignore storage errors
+      }
+      showToast(`Order ${result.orderNumber} placed successfully.`);
       navigate({ page: 'order-confirmation', orderNumber: result.orderNumber });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not place your booking. Please try again.');
@@ -232,33 +244,18 @@ export function BookingPage({ serviceId, packageIndex = 0 }: { serviceId: string
             />
           </label>
 
-          <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Payment Method (Sandbox)</h2>
-            <div className="space-y-2">
-              {PAYMENT_OPTIONS.map((opt) => (
-                <label
-                  key={opt.id}
-                  className={`flex items-start gap-3 rounded-lg border p-3 cursor-pointer transition-colors ${
-                    paymentMethod === opt.id
-                      ? 'border-blue-600 bg-blue-500/10'
-                      : 'border-slate-200 dark:border-slate-700'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="paymentMethod"
-                    checked={paymentMethod === opt.id}
-                    onChange={() => setPaymentMethod(opt.id)}
-                    className="mt-1 accent-blue-600"
-                  />
-                  <div>
-                    <p className="text-sm font-medium text-slate-900 dark:text-white">{opt.label}</p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">{opt.note}</p>
-                  </div>
-                </label>
-              ))}
-            </div>
-          </div>
+          <BdPaymentCheckout
+            language={language}
+            currency={currency}
+            settings={settings}
+            totalBdt={selectedPkg.priceBdt}
+            selected={paymentMethod}
+            onSelect={setPaymentMethod}
+            senderNumber={senderNumber}
+            onSenderNumberChange={setSenderNumber}
+            trxId={trxId}
+            onTrxIdChange={setTrxId}
+          />
         </div>
 
         <aside className="lg:col-span-5 liquid-glass rounded-2xl p-6 space-y-5">

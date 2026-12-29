@@ -18,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 import { CATALOG_TREE, FLAT_DEFAULT_SUBCATEGORIES } from './catalogTree.ts';
+import { STARTER_PRODUCTS, STARTER_SERVICES } from './starterCatalog.ts';
 import type {
   AuditLogRecord,
   AvailabilityStatus,
@@ -25,6 +26,7 @@ import type {
   CategoryRecord,
   CouponRecord,
   CurrencyCode,
+  DepositPaymentMethod,
   InventoryRecord,
   ItemType,
   LanguageCode,
@@ -53,6 +55,7 @@ import type {
   SupportTicketRecord,
   UserProfileRecord,
   UserRole,
+  WalletDepositRecord,
   WishlistItemRecord,
 } from '../types/marketplace.ts';
 
@@ -85,6 +88,15 @@ export function generateOrderNumber(): string {
   const d = String(now.getDate()).padStart(2, '0');
   const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
   return `BXM-${y}${m}${d}-${rand}`;
+}
+
+export function generateDepositNumber(): string {
+  const now = new Date();
+  const y = String(now.getFullYear()).slice(-2);
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+  return `DEP-${y}${m}${d}-${rand}`;
 }
 
 export function computeEffectiveProductPrice(
@@ -160,8 +172,18 @@ export async function pushNotification(
 /* =========================================================================
  * Auth, Profile & Authoritative Role Resolution (NO Auto-Admin Promotion!)
  * ========================================================================= */
-export async function resolveIsSuperAdmin(uid: string, emailVerified: boolean): Promise<boolean> {
+const BOOTSTRAP_OWNER_UID = 'eQSAoPRDnySyk60h7mSDvQQvDnq1';
+const BOOTSTRAP_OWNER_EMAIL = 'mdta04881@gmail.com';
+
+export async function resolveIsSuperAdmin(
+  uid: string,
+  emailVerified: boolean,
+  email?: string | null,
+): Promise<boolean> {
   if (!uid || !emailVerified) return false;
+  if (uid === BOOTSTRAP_OWNER_UID && (email ?? '').toLowerCase() === BOOTSTRAP_OWNER_EMAIL) {
+    return true;
+  }
   try {
     const [adminSnap, roleSnap] = await Promise.all([
       getDoc(doc(db, 'admins', uid)).catch(() => null),
@@ -283,6 +305,7 @@ export async function saveSiteSettings(
       aboutEn: clampStr(settings.aboutEn, 1500),
       aboutBn: clampStr(settings.aboutBn, 1500),
       seoDescription: clampStr(settings.seoDescription, 280),
+      bdPayments: settings.bdPayments ?? {},
       paymentMode: 'sandbox',
       updatedAt: serverTimestamp(),
     };
@@ -398,6 +421,156 @@ export async function initializeCategoryTree(actorId: string, actorEmail?: strin
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'categories');
+  }
+}
+
+export async function seedFullStarterCatalog(
+  actorId: string,
+  actorEmail?: string,
+): Promise<{ categories: number; products: number; services: number }> {
+  try {
+    const batch = writeBatch(db);
+
+    for (const cat of CATALOG_TREE) {
+      batch.set(
+        doc(db, 'categories', cat.id),
+        {
+          slug: cat.slug,
+          nameEn: cat.nameEn,
+          nameBn: cat.nameBn,
+          descriptionEn: cat.descriptionEn,
+          descriptionBn: cat.descriptionBn,
+          icon: cat.icon ?? 'Package',
+          imageUrl: cat.imageUrl ?? '',
+          order: cat.order,
+          published: true,
+          active: true,
+          createdBy: actorId,
+          updatedBy: actorId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      cat.subcategories.forEach((sub, idx) => {
+        batch.set(
+          doc(db, 'subcategories', sub.id),
+          {
+            categoryId: cat.id,
+            slug: sub.id,
+            nameEn: sub.nameEn,
+            nameBn: sub.nameBn,
+            descriptionEn: sub.descriptionEn ?? '',
+            descriptionBn: sub.descriptionBn ?? '',
+            order: idx + 1,
+            published: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      });
+    }
+
+    for (const p of STARTER_PRODUCTS) {
+      batch.set(
+        doc(db, 'products', p.id),
+        {
+          slug: p.id,
+          titleEn: p.titleEn,
+          titleBn: p.titleBn,
+          descriptionEn: p.descriptionEn,
+          descriptionBn: p.descriptionBn,
+          categoryId: p.categoryId,
+          subcategoryId: p.subcategoryId,
+          subcategoryName: p.subcategoryName,
+          itemType: p.itemType,
+          brand: p.brand ?? '',
+          sku: p.sku,
+          priceBdt: p.priceBdt,
+          ...(typeof p.salePriceBdt === 'number' ? { salePriceBdt: p.salePriceBdt } : {}),
+          discountPercent: p.discountPercent ?? 0,
+          currency: 'BDT',
+          stock: p.stock,
+          lowStockThreshold: p.lowStockThreshold,
+          availability: p.availability,
+          deliveryEstimate: p.deliveryEstimate,
+          imageUrls: p.imageUrls,
+          variants: p.variants ?? [],
+          rentalDurations: p.rentalDurations ?? [],
+          tags: p.tags,
+          status: 'published',
+          published: true,
+          featured: Boolean(p.featured),
+          createdBy: actorId,
+          updatedBy: actorId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      batch.set(
+        doc(db, 'inventory', p.id),
+        {
+          productId: p.id,
+          productTitle: p.titleEn,
+          sku: p.sku,
+          quantity: p.stock,
+          lowStockThreshold: p.lowStockThreshold,
+          status: p.availability,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+
+    for (const s of STARTER_SERVICES) {
+      batch.set(
+        doc(db, 'services', s.id),
+        {
+          slug: s.id,
+          titleEn: s.titleEn,
+          titleBn: s.titleBn,
+          descriptionEn: s.descriptionEn,
+          descriptionBn: s.descriptionBn,
+          categoryId: s.categoryId,
+          subcategory: s.subcategory,
+          basePriceBdt: s.basePriceBdt,
+          deliveryDays: s.deliveryDays,
+          durationLabel: s.durationLabel,
+          serviceMode: s.serviceMode,
+          availability: s.availability,
+          imageUrl: s.imageUrl,
+          instructions: s.instructions,
+          requirements: s.requirements,
+          status: 'published',
+          featured: Boolean(s.featured),
+          packages: s.packages,
+          createdBy: actorId,
+          updatedBy: actorId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+
+    await batch.commit();
+    await writeAuditLog(
+      actorId,
+      'starter_catalog_loaded',
+      'catalog',
+      'all',
+      `Loaded ${CATALOG_TREE.length} categories, ${STARTER_PRODUCTS.length} products, and ${STARTER_SERVICES.length} services`,
+      actorEmail,
+    );
+    return {
+      categories: CATALOG_TREE.length,
+      products: STARTER_PRODUCTS.length,
+      services: STARTER_SERVICES.length,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'starter-catalog');
   }
 }
 
@@ -1001,6 +1174,8 @@ export async function createMarketplaceOrder(input: {
   serviceAddress?: string;
   contactPhone?: string;
   paymentMethod: PaymentMethod;
+  paymentSenderNumber?: string;
+  paymentTrxId?: string;
 }): Promise<{ id: string; orderNumber: string; totalBdt: number }> {
   if (!input.items.length) throw new Error('Cart is empty.');
 
@@ -1182,6 +1357,8 @@ export async function createMarketplaceOrder(input: {
         createdAt: serverTimestamp(),
       });
     }
+    const cleanSender = clampStr(input.paymentSenderNumber, 48);
+    const cleanTrxId = clampStr(input.paymentTrxId, 64).toUpperCase();
     batch.set(doc(collection(db, 'payments')), {
       orderId: orderRef.id,
       orderNumber,
@@ -1191,14 +1368,21 @@ export async function createMarketplaceOrder(input: {
       currency: 'BDT',
       status: 'sandbox_pending',
       mode: 'sandbox',
-      reference: `SBX-${orderNumber}`,
+      reference: cleanTrxId || `SBX-${orderNumber}`,
+      senderNumber: cleanSender,
+      trxId: cleanTrxId,
+      gatewayPayloadNote: cleanTrxId
+        ? `Customer submitted TrxID ${cleanTrxId}${cleanSender ? ` from ${cleanSender}` : ''} (pending verification)`
+        : `Order placed via ${input.paymentMethod} (Sandbox Mode)`,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     batch.set(doc(collection(db, 'orders', orderRef.id, 'history')), {
       orderId: orderRef.id,
       status: 'pending',
-      note: `Order placed in Sandbox Mode (${input.paymentMethod}).`,
+      note: cleanTrxId
+        ? `Order placed via ${input.paymentMethod.replace(/_/g, ' ')}. TrxID: ${cleanTrxId}${cleanSender ? ` (${cleanSender})` : ''} — awaiting verification.`
+        : `Order placed in Sandbox Mode (${input.paymentMethod.replace(/_/g, ' ')}).`,
       actorId: input.customerId,
       createdAt: serverTimestamp(),
     });
@@ -1384,6 +1568,138 @@ export async function adminUpdatePaymentStatus(
   }
 }
 
+/* =========================================================================
+ * Wallet Deposits (All Working Payment Methods · Atomic Admin Credit)
+ * ========================================================================= */
+const ALLOWED_DEPOSIT_METHODS: DepositPaymentMethod[] = [
+  'bkash_sandbox',
+  'nagad_sandbox',
+  'rocket_sandbox',
+  'upay_sandbox',
+  'cellfin_sandbox',
+  'bank_transfer_bd',
+  'sslcommerz_sandbox',
+  'card_sandbox',
+  'stripe_sandbox',
+];
+
+export async function createWalletDeposit(input: {
+  customerId: string;
+  customerName: string;
+  customerEmail?: string;
+  method: DepositPaymentMethod;
+  amountBdt: number;
+  senderNumber?: string;
+  trxId?: string;
+  customerNote?: string;
+}): Promise<{ id: string; depositNumber: string; amountBdt: number }> {
+  const cleanAmount = Math.round(Number(input.amountBdt));
+  if (!Number.isFinite(cleanAmount) || cleanAmount < 10 || cleanAmount > 500000) {
+    throw new Error('Deposit amount must be between BDT 10 and BDT 500,000.');
+  }
+  if (!ALLOWED_DEPOSIT_METHODS.includes(input.method)) {
+    throw new Error('Selected payment method does not support wallet deposits.');
+  }
+  const depositNumber = generateDepositNumber();
+  const cleanSender = clampStr(input.senderNumber, 48);
+  const cleanTrxId = clampStr(input.trxId, 64).toUpperCase();
+  try {
+    const depRef = await addDoc(collection(db, 'walletDeposits'), {
+      depositNumber,
+      customerId: input.customerId,
+      customerName: clampStr(input.customerName, 100),
+      customerEmail: clampStr(input.customerEmail, 160),
+      method: input.method,
+      amountBdt: cleanAmount,
+      currency: 'BDT',
+      senderNumber: cleanSender,
+      trxId: cleanTrxId,
+      customerNote: clampStr(input.customerNote, 400),
+      status: 'pending',
+      mode: 'sandbox',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await pushNotification(
+      input.customerId,
+      'Deposit Request Submitted',
+      `Deposit ${depositNumber} for BDT ${cleanAmount} is pending store verification.`,
+      'payment',
+    );
+    return { id: depRef.id, depositNumber, amountBdt: cleanAmount };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'walletDeposits');
+  }
+}
+
+export async function fetchCustomerDeposits(customerId: string): Promise<WalletDepositRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'walletDeposits'), where('customerId', '==', customerId), limit(100)));
+    return sortByCreatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WalletDepositRecord, 'id'>) })));
+  } catch {
+    return [];
+  }
+}
+
+export async function adminReviewWalletDeposit(
+  actorId: string,
+  depositId: string,
+  decision: 'approved' | 'rejected',
+  adminNote?: string,
+  actorEmail?: string,
+): Promise<{ customerId: string; depositNumber: string; amountBdt: number }> {
+  try {
+    const depRef = doc(db, 'walletDeposits', depositId);
+    const result = await runTransaction(db, async (tx) => {
+      const depSnap = await tx.get(depRef);
+      if (!depSnap.exists()) {
+        throw new Error('Deposit request not found.');
+      }
+      const dep = depSnap.data() as Omit<WalletDepositRecord, 'id'>;
+      if (dep.status !== 'pending') {
+        throw new Error(`Deposit is already ${dep.status}.`);
+      }
+      tx.update(depRef, {
+        status: decision,
+        adminNote: clampStr(adminNote, 400),
+        reviewedBy: actorId,
+        updatedAt: serverTimestamp(),
+      });
+      if (decision === 'approved') {
+        tx.update(doc(db, 'users', dep.customerId), {
+          walletBalanceBdt: increment(Math.max(0, Math.round(dep.amountBdt))),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return {
+        customerId: dep.customerId,
+        depositNumber: dep.depositNumber,
+        amountBdt: Math.round(dep.amountBdt),
+      };
+    });
+    await pushNotification(
+      result.customerId,
+      decision === 'approved' ? 'Deposit Approved' : 'Deposit Rejected',
+      decision === 'approved'
+        ? `Your deposit ${result.depositNumber} (BDT ${result.amountBdt}) has been approved and credited to your wallet.`
+        : `Your deposit ${result.depositNumber} (BDT ${result.amountBdt}) was rejected.${adminNote ? ` Note: ${clampStr(adminNote, 180)}` : ''}`,
+      'payment',
+    );
+    await writeAuditLog(
+      actorId,
+      decision === 'approved' ? 'deposit_approved' : 'deposit_rejected',
+      'walletDeposits',
+      depositId,
+      `${result.depositNumber} (BDT ${result.amountBdt}) -> ${decision}`,
+      actorEmail,
+    );
+    return result;
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('permission')) throw err;
+    handleFirestoreError(err, OperationType.UPDATE, `walletDeposits/${depositId}`);
+  }
+}
+
 export async function fetchCustomerRefunds(customerId: string): Promise<RefundRecord[]> {
   try {
     const snap = await getDocs(query(collection(db, 'refunds'), where('customerId', '==', customerId), limit(60)));
@@ -1449,11 +1765,16 @@ export async function adminDecideRefund(
 
 export async function fetchItemReviews(itemId: string): Promise<ReviewRecord[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'reviews'), where('itemId', '==', itemId), limit(60)));
+    const snap = await getDocs(
+      query(
+        collection(db, 'reviews'),
+        where('itemId', '==', itemId),
+        where('status', '==', 'published'),
+        limit(60),
+      ),
+    );
     return sortByCreatedDesc(
-      snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<ReviewRecord, 'id'>) }))
-        .filter((r) => r.status !== 'hidden'),
+      snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReviewRecord, 'id'>) })),
     );
   } catch {
     return [];
@@ -1577,6 +1898,7 @@ export async function fetchAdminSnapshot() {
       svcsSnap,
       ordersSnap,
       paymentsSnap,
+      depositsSnap,
       refundsSnap,
       reviewsSnap,
       ticketsSnap,
@@ -1592,6 +1914,7 @@ export async function fetchAdminSnapshot() {
       getDocs(query(collection(db, 'services'), limit(200))),
       getDocs(query(collection(db, 'orders'), limit(250))),
       getDocs(query(collection(db, 'payments'), limit(250))),
+      getDocs(query(collection(db, 'walletDeposits'), limit(250))),
       getDocs(query(collection(db, 'refunds'), limit(150))),
       getDocs(query(collection(db, 'reviews'), limit(150))),
       getDocs(query(collection(db, 'supportTickets'), limit(150))),
@@ -1613,6 +1936,7 @@ export async function fetchAdminSnapshot() {
       services: sortByCreatedDesc(svcsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ServiceRecord, 'id'>) }))),
       orders: sortByCreatedDesc(ordersSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }))),
       payments: sortByCreatedDesc(paymentsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentRecord, 'id'>) }))),
+      deposits: sortByCreatedDesc(depositsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WalletDepositRecord, 'id'>) }))),
       refunds: sortByCreatedDesc(refundsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RefundRecord, 'id'>) }))),
       reviews: sortByCreatedDesc(reviewsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReviewRecord, 'id'>) }))),
       tickets: sortByCreatedDesc(ticketsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicketRecord, 'id'>) }))),

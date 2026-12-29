@@ -37,14 +37,52 @@ export type PaymentMethod =
   | 'bkash_sandbox'
   | 'nagad_sandbox'
   | 'rocket_sandbox'
+  | 'upay_sandbox'
+  | 'cellfin_sandbox'
+  | 'bank_transfer_bd'
+  | 'sslcommerz_sandbox'
   | 'card_sandbox'
   | 'stripe_sandbox'
   | 'pay_on_completion';
+
+export interface BdMfsAccountConfig {
+  enabled: boolean;
+  accountNumber: string;
+  accountType: 'Personal' | 'Merchant' | 'Agent';
+}
+
+export interface BdBankConfig {
+  enabled: boolean;
+  bankName: string;
+  accountName: string;
+  accountNumber: string;
+  branch?: string;
+  routingNumber?: string;
+}
+
+export interface BdPaymentSettings {
+  bkash?: BdMfsAccountConfig;
+  nagad?: BdMfsAccountConfig;
+  rocket?: BdMfsAccountConfig;
+  upay?: BdMfsAccountConfig;
+  cellfin?: BdMfsAccountConfig;
+  bank?: BdBankConfig;
+  sslcommerzEnabled?: boolean;
+  cardEnabled?: boolean;
+  stripeEnabled?: boolean;
+  payOnCompletionEnabled?: boolean;
+  instructionsEn?: string;
+  instructionsBn?: string;
+}
+
+export type DepositPaymentMethod = Exclude<PaymentMethod, 'pay_on_completion'>;
+export type DepositStatus = 'pending' | 'approved' | 'rejected';
 
 export type PaymentStatus = 'sandbox_pending' | 'sandbox_authorized' | 'failed' | 'refunded';
 
 export type AccountSection =
   | 'overview'
+  | 'wallet'
   | 'profile'
   | 'orders'
   | 'order-detail'
@@ -64,6 +102,7 @@ export type AdminSection =
   | 'orders'
   | 'customers'
   | 'payments'
+  | 'deposits'
   | 'refunds'
   | 'reviews'
   | 'support'
@@ -87,6 +126,7 @@ export type AppRoute =
   | { page: 'service-detail'; slug: string }
   | { page: 'search'; query?: string }
   | { page: 'deals' }
+  | { page: 'deposit' }
   | { page: 'cart' }
   | { page: 'checkout' }
   | { page: 'order-confirmation'; orderNumber: string }
@@ -239,6 +279,7 @@ export interface UserProfileRecord {
   language: LanguageCode;
   currency: CurrencyCode;
   role: UserRole;
+  walletBalanceBdt?: number;
   accountStatus?: 'active' | 'suspended';
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -359,7 +400,29 @@ export interface PaymentRecord {
   status: PaymentStatus;
   mode: 'sandbox';
   reference?: string;
+  senderNumber?: string;
+  trxId?: string;
   gatewayPayloadNote?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface WalletDepositRecord {
+  id: string;
+  depositNumber: string;
+  customerId: string;
+  customerName?: string;
+  customerEmail?: string;
+  method: DepositPaymentMethod;
+  amountBdt: number;
+  currency: CurrencyCode;
+  senderNumber?: string;
+  trxId?: string;
+  customerNote?: string;
+  status: DepositStatus;
+  mode: 'sandbox';
+  adminNote?: string;
+  reviewedBy?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -473,6 +536,7 @@ export interface SiteSettingsRecord {
   aboutEn?: string;
   aboutBn?: string;
   seoDescription?: string;
+  bdPayments?: BdPaymentSettings;
   paymentMode: 'sandbox';
   updatedAt?: Timestamp;
 }

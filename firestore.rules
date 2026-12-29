@@ -32,10 +32,17 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    // Strictly server-managed RBAC documents — never auto-promote via Google Sign-In or email string
+    // Strictly server-managed RBAC documents + single verified owner bootstrap UID
+    function isBootstrapOwner() {
+      return isVerified()
+        && request.auth.uid == 'eQSAoPRDnySyk60h7mSDvQQvDnq1'
+        && request.auth.token.email == 'mdta04881@gmail.com';
+    }
+
     function isAdmin() {
       return isVerified() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        isBootstrapOwner()
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
         || (exists(/databases/$(database)/documents/roles/$(request.auth.uid))
             && get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.role in ['super_admin', 'admin'])
       );
@@ -66,9 +73,27 @@ service cloud.firestore {
         'bkash_sandbox',
         'nagad_sandbox',
         'rocket_sandbox',
+        'upay_sandbox',
+        'cellfin_sandbox',
+        'bank_transfer_bd',
+        'sslcommerz_sandbox',
         'card_sandbox',
         'stripe_sandbox',
         'pay_on_completion'
+      ];
+    }
+
+    function isValidDepositMethod(m) {
+      return m in [
+        'bkash_sandbox',
+        'nagad_sandbox',
+        'rocket_sandbox',
+        'upay_sandbox',
+        'cellfin_sandbox',
+        'bank_transfer_bd',
+        'sslcommerz_sandbox',
+        'card_sandbox',
+        'stripe_sandbox'
       ];
     }
 
@@ -181,6 +206,7 @@ service cloud.firestore {
         && incoming().role == 'customer'
         && incoming().language in ['en', 'bn']
         && isValidCurrency(incoming().currency)
+        && (!('walletBalanceBdt' in incoming()) || incoming().walletBalanceBdt == 0)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(userId) && (
@@ -316,6 +342,36 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /walletDeposits/{depositId} {
+      allow get: if isValidId(depositId) && isSignedIn() && (isAdmin() || existing().customerId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.customerId == request.auth.uid);
+      allow create: if isVerified() && isValidId(depositId)
+        && incoming().customerId == request.auth.uid
+        && isBoundedStr(incoming().depositNumber, 4, 40)
+        && isValidDepositMethod(incoming().method)
+        && incoming().status == 'pending'
+        && incoming().mode == 'sandbox'
+        && incoming().currency == 'BDT'
+        && incoming().amountBdt is number
+        && incoming().amountBdt >= 10
+        && incoming().amountBdt <= 500000
+        && isOptStr(incoming(), 'senderNumber', 48)
+        && isOptStr(incoming(), 'trxId', 64)
+        && isOptStr(incoming(), 'customerNote', 400)
+        && isOptStr(incoming(), 'customerName', 100)
+        && isOptStr(incoming(), 'customerEmail', 160)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(depositId)
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().amountBdt == existing().amountBdt
+        && incoming().customerId == existing().customerId
+        && isOptStr(incoming(), 'adminNote', 400)
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
     match /refunds/{refundId} {
       allow get: if isValidId(refundId) && isSignedIn() && (isAdmin() || existing().customerId == request.auth.uid);
       allow list: if isSignedIn() && (isAdmin() || resource.data.customerId == request.auth.uid);
@@ -332,8 +388,8 @@ service cloud.firestore {
 
     // ---------- Reviews, Notifications, Support ----------
     match /reviews/{reviewId} {
-      allow get: if isValidId(reviewId);
-      allow list: if resource.data.rating >= 1;
+      allow get: if isValidId(reviewId) && (isAdmin() || existing().status == 'published' || !('status' in existing()));
+      allow list: if isAdmin() || resource.data.status == 'published';
       allow create: if isVerified() && isValidId(reviewId)
         && incoming().customerId == request.auth.uid
         && incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5

@@ -16,6 +16,7 @@ import { TrackOrderPage } from './pages/TrackOrderPage.tsx';
 import { AuthPage } from './pages/AuthPage.tsx';
 import { CustomerAccountPage } from './pages/CustomerAccountPage.tsx';
 import { InfoPage } from './pages/InfoPages.tsx';
+import { DepositPage } from './pages/DepositPage.tsx';
 import { BxControlCenter } from './pages/admin/BxControlCenter.tsx';
 
 function ToastBanner() {
@@ -67,6 +68,7 @@ function AppRouter() {
           <ServicesPage mode="services" initialCategory={route.category} initialQuery={route.query} />
         )}
         {route.page === 'deals' && <ServicesPage mode="deals" dealsOnly />}
+        {route.page === 'deposit' && <DepositPage />}
         {route.page === 'search' && <ServicesPage mode="search" initialQuery={route.query} />}
         {route.page === 'product-detail' && <ProductDetailPage productSlug={route.slug} />}
         {route.page === 'service-detail' && <ServiceDetailPage serviceSlug={route.slug} />}

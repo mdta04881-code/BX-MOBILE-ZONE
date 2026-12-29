@@ -65,6 +65,7 @@ export function Footer() {
             <ul className="space-y-2 text-sm text-slate-600 dark:text-slate-400">
               <li><button type="button" onClick={() => navigate({ page: 'shop' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'navShop')}</button></li>
               <li><button type="button" onClick={() => navigate({ page: 'deals' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'navDeals')}</button></li>
+              <li><button type="button" onClick={() => navigate({ page: 'deposit' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'navDeposit')}</button></li>
               <li><button type="button" onClick={() => navigate({ page: 'about' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'about')}</button></li>
               <li><button type="button" onClick={() => navigate({ page: 'track-order' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'navTrack')}</button></li>
               <li><button type="button" onClick={() => navigate({ page: 'contact' })} className="hover:text-blue-600 dark:hover:text-cyan-400 cursor-pointer">{t(language, 'contact')}</button></li>

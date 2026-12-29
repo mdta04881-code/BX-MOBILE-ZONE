@@ -24,6 +24,7 @@ import {
   Sun,
   Tag,
   Users,
+  Wallet,
   Wrench,
   X,
   AlertTriangle,
@@ -31,7 +32,7 @@ import {
 import type { AdminSection } from '../../types/marketplace.ts';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatAuthError, signInWithEmail } from '../../lib/firebase.ts';
-import { fetchAdminSnapshot, type AdminSnapshot } from '../../lib/firestoreApi.ts';
+import { fetchAdminSnapshot, seedFullStarterCatalog, type AdminSnapshot } from '../../lib/firestoreApi.ts';
 import { formatDateLocalized, formatMoney } from '../../lib/currency.ts';
 import {
   AdminCategoriesSection,
@@ -45,6 +46,7 @@ import {
   AdminAuditLogsSection,
   AdminContentSection,
   AdminCustomersSection,
+  AdminDepositsSection,
   AdminNotificationsSection,
   AdminOrdersSection,
   AdminPaymentsSection,
@@ -63,6 +65,7 @@ const NAV_ITEMS: Array<{ id: AdminSection; label: string; icon: React.ComponentT
   { id: 'orders', label: 'Orders', icon: ShoppingBag },
   { id: 'customers', label: 'Customers', icon: Users },
   { id: 'payments', label: 'Payments', icon: CreditCard },
+  { id: 'deposits', label: 'Deposits', icon: Wallet },
   { id: 'refunds', label: 'Refunds', icon: RotateCcw },
   { id: 'reviews', label: 'Reviews', icon: Star },
   { id: 'support', label: 'Support', icon: HeadphonesIcon },
@@ -316,7 +319,12 @@ export function BxControlCenter({ section }: { section: AdminSection }) {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                {label}
+                <span className="flex-1 text-left">{label}</span>
+                {id === 'deposits' && snapshot && snapshot.deposits.some((d) => d.status === 'pending') && (
+                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${active ? 'bg-white/25 text-white' : 'bg-amber-500/20 text-amber-600 dark:text-amber-300'}`}>
+                    {snapshot.deposits.filter((d) => d.status === 'pending').length}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -373,7 +381,16 @@ export function BxControlCenter({ section }: { section: AdminSection }) {
             <div className="py-20 text-center text-sm text-slate-500">Loading Firestore data...</div>
           ) : snapshot ? (
             <>
-              {activeSection === 'dashboard' && <DashboardOverview data={snapshot} navigateAdmin={(s) => navigate({ page: 'admin', section: s })} />}
+              {activeSection === 'dashboard' && (
+                <DashboardOverview
+                  data={snapshot}
+                  actorId={firebaseUser.uid}
+                  actorEmail={firebaseUser.email || undefined}
+                  onRefresh={handleRefreshAll}
+                  notify={showToast}
+                  navigateAdmin={(s) => navigate({ page: 'admin', section: s })}
+                />
+              )}
               {activeSection === 'categories' && <AdminCategoriesSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} onRefresh={handleRefreshAll} notify={showToast} />}
               {activeSection === 'products' && <AdminProductsSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} onRefresh={handleRefreshAll} notify={showToast} />}
               {activeSection === 'services' && <AdminServicesSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} onRefresh={handleRefreshAll} notify={showToast} />}
@@ -382,6 +399,7 @@ export function BxControlCenter({ section }: { section: AdminSection }) {
               {activeSection === 'orders' && <AdminOrdersSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} actorName={actorName} onRefresh={handleRefreshAll} notify={showToast} />}
               {activeSection === 'customers' && <AdminCustomersSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} actorName={actorName} onRefresh={handleRefreshAll} notify={showToast} />}
               {activeSection === 'payments' && <AdminPaymentsSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} actorName={actorName} onRefresh={handleRefreshAll} notify={showToast} />}
+              {activeSection === 'deposits' && <AdminDepositsSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} actorName={actorName} onRefresh={handleRefreshAll} notify={showToast} />}
               {activeSection === 'refunds' && <AdminRefundsSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} actorName={actorName} onRefresh={handleRefreshAll} notify={showToast} />}
               {activeSection === 'reviews' && <AdminReviewsSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} actorName={actorName} onRefresh={handleRefreshAll} notify={showToast} />}
               {activeSection === 'support' && <AdminSupportSection data={snapshot} actorId={firebaseUser.uid} actorEmail={firebaseUser.email || undefined} actorName={actorName} onRefresh={handleRefreshAll} notify={showToast} />}
@@ -405,8 +423,36 @@ export function BxControlCenter({ section }: { section: AdminSection }) {
 /* =========================================================================
  * Dashboard Overview with Date Range Filter & Inline SVG Bar Chart
  * ========================================================================= */
-function DashboardOverview({ data, navigateAdmin }: { data: AdminSnapshot; navigateAdmin: (s: AdminSection) => void }) {
+function DashboardOverview({
+  data,
+  actorId,
+  actorEmail,
+  onRefresh,
+  notify,
+  navigateAdmin,
+}: {
+  data: AdminSnapshot;
+  actorId: string;
+  actorEmail?: string;
+  onRefresh: () => Promise<void>;
+  notify: (msg: string) => void;
+  navigateAdmin: (s: AdminSection) => void;
+}) {
   const [rangeDays, setRangeDays] = useState<'all' | '7' | '30'>('30');
+  const [seeding, setSeeding] = useState(false);
+
+  const handleSeedAll = async () => {
+    setSeeding(true);
+    try {
+      const res = await seedFullStarterCatalog(actorId, actorEmail);
+      await onRefresh();
+      notify(`Loaded ${res.categories} categories, ${res.products} products, and ${res.services} services.`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : 'Failed to load starter catalog.');
+    } finally {
+      setSeeding(false);
+    }
+  };
 
   const scopedOrders = useMemo(() => {
     if (rangeDays === 'all') return data.orders;
@@ -420,7 +466,6 @@ function DashboardOverview({ data, navigateAdmin }: { data: AdminSnapshot; navig
   const totalCustomers = data.users.filter((u) => u.role === 'customer').length;
   const pendingOrders = scopedOrders.filter((o) => o.status === 'pending').length;
   const completedOrders = scopedOrders.filter((o) => o.status === 'completed' || o.status === 'closed').length;
-  const cancelledOrders = scopedOrders.filter((o) => o.status === 'cancelled' || o.status === 'rejected').length;
   const grossRevenue = scopedOrders
     .filter((o) => o.status !== 'cancelled' && o.status !== 'rejected' && o.status !== 'refunded')
     .reduce((s, o) => s + (o.priceBdt || 0), 0);
@@ -442,10 +487,10 @@ function DashboardOverview({ data, navigateAdmin }: { data: AdminSnapshot; navig
   const kpis = [
     { label: 'Total Customers', value: totalCustomers, action: () => navigateAdmin('customers') },
     { label: 'Products / Services', value: `${data.products.length} / ${data.services.length}`, action: () => navigateAdmin('products') },
+    { label: 'Pending Deposits', value: data.deposits.filter((d) => d.status === 'pending').length, action: () => navigateAdmin('deposits') },
     { label: 'Orders (Range)', value: scopedOrders.length, action: () => navigateAdmin('orders') },
     { label: 'Pending Orders', value: pendingOrders, action: () => navigateAdmin('orders') },
     { label: 'Completed Orders', value: completedOrders, action: () => navigateAdmin('orders') },
-    { label: 'Cancelled Orders', value: cancelledOrders, action: () => navigateAdmin('orders') },
     { label: 'Revenue (Sandbox)', value: formatMoney(grossRevenue, 'BDT'), action: () => navigateAdmin('payments') },
     { label: 'Refunds Processed', value: formatMoney(refundedAmount, 'BDT'), action: () => navigateAdmin('refunds') },
   ];
@@ -463,6 +508,20 @@ function DashboardOverview({ data, navigateAdmin }: { data: AdminSnapshot; navig
           <option value="all">All Time</option>
         </select>
       </div>
+
+      {data.products.length === 0 && data.services.length === 0 && (
+        <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">Quick Start: Load All 13 Categories, Products &amp; Services</h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+              Populate 13 separate categories with 20 starter products and 8 starter services (lawful, bilingual EN/BN, editable BDT prices &amp; stock).
+            </p>
+          </div>
+          <button type="button" disabled={seeding} onClick={handleSeedAll} className={BTN_PRIMARY}>
+            {seeding ? 'Loading Catalog...' : 'Load Starter Catalog Now'}
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {kpis.map((k) => (

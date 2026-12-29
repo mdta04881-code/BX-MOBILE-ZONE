@@ -12,6 +12,8 @@ import {
   Ban,
 } from 'lucide-react';
 import type {
+  BdMfsAccountConfig,
+  BdPaymentSettings,
   CurrencyCode,
   LanguageCode,
   OrderHistoryRecord,
@@ -24,11 +26,13 @@ import type {
   SiteSettingsRecord,
   SupportTicketRecord,
 } from '../../types/marketplace.ts';
+import { BD_PAYMENT_METHODS, getPaymentMethodLabel } from '../../components/BdPaymentCheckout.tsx';
 import {
   adminBroadcastNotification,
   adminDecideRefund,
   adminDeleteReview,
   adminModerateReview,
+  adminReviewWalletDeposit,
   adminToggleUserStatus,
   adminUpdatePaymentStatus,
   adminUpdateTicketStatus,
@@ -403,6 +407,7 @@ export function AdminCustomersSection({ data, actorId, actorEmail, onRefresh, no
               <tr>
                 <th className="px-4 py-3">Customer</th>
                 <th className="px-4 py-3">Contact</th>
+                <th className="px-4 py-3">Wallet</th>
                 <th className="px-4 py-3">Orders</th>
                 <th className="px-4 py-3">Joined</th>
                 <th className="px-4 py-3">Status</th>
@@ -418,6 +423,9 @@ export function AdminCustomersSection({ data, actorId, actorEmail, onRefresh, no
                     <td className="px-4 py-3">
                       <div>{u.email}</div>
                       <div className="text-slate-500">{u.phone || '—'}</div>
+                    </td>
+                    <td className="px-4 py-3 font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                      {formatMoney(u.walletBalanceBdt ?? 0, 'BDT')}
                     </td>
                     <td className="px-4 py-3 font-medium">{orderCountByUser.get(u.uid) || 0}</td>
                     <td className="px-4 py-3">{formatDateLocalized(u.createdAt)}</td>
@@ -440,7 +448,7 @@ export function AdminCustomersSection({ data, actorId, actorEmail, onRefresh, no
                 );
               })}
               {customers.length === 0 && (
-                <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No customers found.</td></tr>
+                <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">No customers found.</td></tr>
               )}
             </tbody>
           </table>
@@ -455,45 +463,95 @@ export function AdminCustomersSection({ data, actorId, actorEmail, onRefresh, no
  * ========================================================================= */
 export function AdminPaymentsSection({ data, actorId, actorEmail, onRefresh, notify }: OpsProps) {
   const [filter, setFilter] = useState('all');
-  const rows = data.payments.filter((p) => (filter === 'all' ? true : p.status === filter));
+  const [methodFilter, setMethodFilter] = useState('all');
+  const [search, setSearch] = useState('');
+
+  const rows = data.payments.filter((p) => {
+    if (filter !== 'all' && p.status !== filter) return false;
+    if (methodFilter !== 'all' && p.method !== methodFilter) return false;
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      return (
+        (p.orderNumber || '').toLowerCase().includes(q) ||
+        (p.reference || '').toLowerCase().includes(q) ||
+        (p.trxId || '').toLowerCase().includes(q) ||
+        (p.senderNumber || '').toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 dark:text-white">Payments (Sandbox Mode)</h2>
-          <p className="text-xs text-slate-500">No live payment gateways are connected. Manage sandbox reconciliation below.</p>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">Payments &amp; TrxID Verification</h2>
+          <p className="text-xs text-slate-500">Review customer bKash/Nagad/Rocket/Upay/CellFin/Bank TrxIDs and manage Sandbox payment records.</p>
         </div>
-        <select className={`${INPUT_CLS} max-w-48`} value={filter} onChange={(e) => setFilter(e.target.value)}>
-          <option value="all">All Statuses</option>
-          <option value="sandbox_pending">Sandbox Pending</option>
-          <option value="sandbox_authorized">Sandbox Authorized</option>
-          <option value="failed">Failed</option>
-          <option value="refunded">Refunded</option>
-        </select>
+        <div className="flex flex-wrap gap-2">
+          <input
+            className={`${INPUT_CLS} max-w-52`}
+            placeholder="Search order # / TrxID..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <select className={`${INPUT_CLS} max-w-44`} value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)}>
+            <option value="all">All Methods</option>
+            {BD_PAYMENT_METHODS.map((m) => (
+              <option key={m.id} value={m.id}>{m.label}</option>
+            ))}
+          </select>
+          <select className={`${INPUT_CLS} max-w-44`} value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="all">All Statuses</option>
+            <option value="sandbox_pending">Pending Verification</option>
+            <option value="sandbox_authorized">Verified / Authorized</option>
+            <option value="failed">Failed / Rejected</option>
+            <option value="refunded">Refunded</option>
+          </select>
+        </div>
       </div>
       <div className={`${CARD_CLS} overflow-hidden`}>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 uppercase">
               <tr>
-                <th className="px-4 py-3">Reference</th>
                 <th className="px-4 py-3">Order</th>
                 <th className="px-4 py-3">Method</th>
+                <th className="px-4 py-3">TrxID / Sender</th>
                 <th className="px-4 py-3">Amount</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Update</th>
+                <th className="px-4 py-3 text-right">Verify / Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {rows.map((p) => (
                 <tr key={p.id}>
-                  <td className="px-4 py-3 font-mono">{p.reference || p.id.slice(0, 8)}</td>
                   <td className="px-4 py-3 font-mono font-semibold">{p.orderNumber || p.orderId.slice(0, 8)}</td>
-                  <td className="px-4 py-3 uppercase text-[11px]">{p.method.replace(/_/g, ' ')}</td>
+                  <td className="px-4 py-3 font-medium">{getPaymentMethodLabel(p.method)}</td>
+                  <td className="px-4 py-3 font-mono text-[11px]">
+                    <div className="font-bold text-slate-900 dark:text-white">{p.trxId || p.reference || p.id.slice(0, 8)}</div>
+                    {p.senderNumber && <div className="text-slate-500">From: {p.senderNumber}</div>}
+                  </td>
                   <td className="px-4 py-3 font-semibold">{formatMoney(p.amountBdt, 'BDT')}</td>
-                  <td className="px-4 py-3"><span className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-medium ${badgeClass(p.status)}`}>{formatStatusLabel(p.status)}</span></td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-4 py-3">
+                    <span className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-medium ${badgeClass(p.status)}`}>
+                      {formatStatusLabel(p.status)}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                    {p.status === 'sandbox_pending' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await adminUpdatePaymentStatus(actorId, p.id, p.orderId, p.customerId, 'sandbox_authorized', 'Verified in Control Center', actorEmail);
+                          await onRefresh();
+                          notify('Payment marked verified / authorized.');
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3 h-3" /> Verify
+                      </button>
+                    )}
                     <select
                       className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px]"
                       value={p.status}
@@ -504,9 +562,9 @@ export function AdminPaymentsSection({ data, actorId, actorEmail, onRefresh, not
                         notify('Payment status updated.');
                       }}
                     >
-                      <option value="sandbox_pending">Sandbox Pending</option>
-                      <option value="sandbox_authorized">Sandbox Authorized</option>
-                      <option value="failed">Failed</option>
+                      <option value="sandbox_pending">Pending Verification</option>
+                      <option value="sandbox_authorized">Verified / Authorized</option>
+                      <option value="failed">Failed / Rejected</option>
                       <option value="refunded">Refunded</option>
                     </select>
                   </td>
@@ -518,6 +576,171 @@ export function AdminPaymentsSection({ data, actorId, actorEmail, onRefresh, not
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/* =========================================================================
+ * WALLET DEPOSITS (Verify TrxID & Atomically Credit Customer Balance)
+ * ========================================================================= */
+export function AdminDepositsSection({ data, actorId, actorEmail, onRefresh, notify }: OpsProps) {
+  const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [methodFilter, setMethodFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const depositMethods = useMemo(
+    () => BD_PAYMENT_METHODS.filter((m) => m.category !== 'offline'),
+    [],
+  );
+
+  const rows = useMemo(
+    () =>
+      data.deposits.filter((d) => {
+        if (filter !== 'all' && d.status !== filter) return false;
+        if (methodFilter !== 'all' && d.method !== methodFilter) return false;
+        if (search.trim()) {
+          const q = search.toLowerCase();
+          return (
+            d.depositNumber.toLowerCase().includes(q) ||
+            (d.customerName || '').toLowerCase().includes(q) ||
+            (d.customerEmail || '').toLowerCase().includes(q) ||
+            (d.trxId || '').toLowerCase().includes(q) ||
+            (d.senderNumber || '').toLowerCase().includes(q)
+          );
+        }
+        return true;
+      }),
+    [data.deposits, filter, methodFilter, search],
+  );
+
+  const pendingCount = data.deposits.filter((d) => d.status === 'pending').length;
+  const approvedTotal = data.deposits
+    .filter((d) => d.status === 'approved')
+    .reduce((sum, d) => sum + (d.amountBdt || 0), 0);
+
+  const handleDecision = async (depositId: string, decision: 'approved' | 'rejected') => {
+    setBusyId(depositId);
+    try {
+      const res = await adminReviewWalletDeposit(actorId, depositId, decision, notes[depositId] || '', actorEmail);
+      await onRefresh();
+      notify(
+        decision === 'approved'
+          ? `Approved ${res.depositNumber} and credited ${formatMoney(res.amountBdt, 'BDT')} to customer wallet.`
+          : `Rejected deposit ${res.depositNumber}.`,
+      );
+    } catch (e) {
+      notify(e instanceof Error ? e.message : 'Unable to review deposit.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">Wallet Deposits</h2>
+          <p className="text-xs text-slate-500">
+            {pendingCount} pending verification · {formatMoney(approvedTotal, 'BDT')} total credited (Sandbox / Manual TrxID).
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <input
+            className={`${INPUT_CLS} max-w-52`}
+            placeholder="Search DEP #, customer, TrxID..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <select className={`${INPUT_CLS} max-w-44`} value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)}>
+            <option value="all">All Methods</option>
+            {depositMethods.map((m) => (
+              <option key={m.id} value={m.id}>{m.label}</option>
+            ))}
+          </select>
+          <select
+            className={`${INPUT_CLS} max-w-40`}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value as 'all' | 'pending' | 'approved' | 'rejected')}
+          >
+            <option value="all">All Statuses</option>
+            <option value="pending">Pending</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        {rows.map((d) => (
+          <div key={d.id} className={`${CARD_CLS} p-4 space-y-3 text-xs`}>
+            <div className="flex flex-wrap justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-bold text-slate-900 dark:text-white">{d.depositNumber}</span>
+                  <span className={`inline-flex rounded-md border px-2 py-0.5 text-[10px] font-semibold capitalize ${badgeClass(d.status)}`}>
+                    {d.status}
+                  </span>
+                  <span className="text-[11px] font-medium text-blue-600 dark:text-cyan-400">
+                    {getPaymentMethodLabel(d.method)}
+                  </span>
+                </div>
+                <div className="text-slate-600 dark:text-slate-300">
+                  {d.customerName || 'Customer'} · {d.customerEmail || d.customerId.slice(0, 8)}
+                </div>
+                <div className="font-mono text-[11px] text-slate-500">
+                  TrxID: <strong className="text-slate-800 dark:text-slate-200">{d.trxId || '—'}</strong>
+                  {d.senderNumber ? ` · From: ${d.senderNumber}` : ''}
+                  {d.customerNote ? ` · Note: ${d.customerNote}` : ''}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="font-mono font-bold text-lg text-slate-900 dark:text-white">
+                  {formatMoney(d.amountBdt, 'BDT')}
+                </div>
+                <div className="text-[10px] text-slate-400">{formatDateLocalized(d.createdAt)}</div>
+              </div>
+            </div>
+
+            {d.status === 'pending' ? (
+              <div className="flex flex-wrap gap-2 items-center pt-1 border-t border-slate-200 dark:border-slate-800">
+                <input
+                  className={`${INPUT_CLS} flex-1 min-w-[200px]`}
+                  placeholder="Verification note (optional, visible to customer)"
+                  value={notes[d.id] ?? ''}
+                  onChange={(e) => setNotes((p) => ({ ...p, [d.id]: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  disabled={busyId === d.id}
+                  onClick={() => handleDecision(d.id, 'approved')}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Approve &amp; Credit
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === d.id}
+                  onClick={() => handleDecision(d.id, 'rejected')}
+                  className={BTN_DANGER}
+                >
+                  <Ban className="w-3.5 h-3.5" /> Reject
+                </button>
+              </div>
+            ) : d.adminNote ? (
+              <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200 dark:border-slate-800">
+                Admin Note: {d.adminNote}
+              </div>
+            ) : null}
+          </div>
+        ))}
+        {rows.length === 0 && (
+          <div className={`${CARD_CLS} p-8 text-center text-xs text-slate-500`}>
+            No wallet deposit requests match this filter.
+          </div>
+        )}
       </div>
     </div>
   );
@@ -929,7 +1152,14 @@ export function AdminNotificationsSection({ data, actorId, actorEmail, notify }:
 /* =========================================================================
  * SETTINGS (Store, Shipping, Tax, Optional Verified Exchange Rates)
  * ========================================================================= */
+const defaultMfs = (existing?: BdMfsAccountConfig): BdMfsAccountConfig => ({
+  enabled: existing?.enabled ?? true,
+  accountNumber: existing?.accountNumber ?? '',
+  accountType: existing?.accountType ?? 'Personal',
+});
+
 export function AdminSettingsSection({ data, actorId, actorEmail, onRefresh, notify }: OpsProps) {
+  const initialBd: BdPaymentSettings = data.settings?.bdPayments ?? {};
   const [form, setForm] = useState<SiteSettingsRecord>({
     siteName: data.settings?.siteName || 'BX MOBILE ZONE',
     supportEmail: data.settings?.supportEmail || '',
@@ -941,9 +1171,40 @@ export function AdminSettingsSection({ data, actorId, actorEmail, onRefresh, not
     enableExchangeConversion: Boolean(data.settings?.enableExchangeConversion),
     verifiedRatesFromBdt: { ...(data.settings?.verifiedRatesFromBdt || {}) },
     seoDescription: data.settings?.seoDescription || '',
+    bdPayments: {
+      bkash: defaultMfs(initialBd.bkash),
+      nagad: defaultMfs(initialBd.nagad),
+      rocket: defaultMfs(initialBd.rocket),
+      upay: defaultMfs(initialBd.upay),
+      cellfin: defaultMfs(initialBd.cellfin),
+      bank: {
+        enabled: initialBd.bank?.enabled ?? true,
+        bankName: initialBd.bank?.bankName ?? '',
+        accountName: initialBd.bank?.accountName ?? '',
+        accountNumber: initialBd.bank?.accountNumber ?? '',
+        branch: initialBd.bank?.branch ?? '',
+        routingNumber: initialBd.bank?.routingNumber ?? '',
+      },
+      sslcommerzEnabled: initialBd.sslcommerzEnabled ?? true,
+      cardEnabled: initialBd.cardEnabled ?? true,
+      stripeEnabled: initialBd.stripeEnabled ?? true,
+      payOnCompletionEnabled: initialBd.payOnCompletionEnabled ?? true,
+      instructionsEn: initialBd.instructionsEn ?? '',
+      instructionsBn: initialBd.instructionsBn ?? '',
+    },
     paymentMode: 'sandbox',
   });
   const [busy, setBusy] = useState(false);
+
+  const updateMfs = (key: 'bkash' | 'nagad' | 'rocket' | 'upay' | 'cellfin', patch: Partial<BdMfsAccountConfig>) => {
+    setForm((prev) => ({
+      ...prev,
+      bdPayments: {
+        ...(prev.bdPayments || {}),
+        [key]: { ...defaultMfs(prev.bdPayments?.[key]), ...patch },
+      },
+    }));
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -951,7 +1212,7 @@ export function AdminSettingsSection({ data, actorId, actorEmail, onRefresh, not
     try {
       await saveSiteSettings(actorId, { ...data.settings, ...form, paymentMode: 'sandbox' }, actorEmail);
       await onRefresh();
-      notify('Settings saved.');
+      notify('Settings & Bangladesh payment methods saved.');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to save settings.');
     } finally {
@@ -959,11 +1220,20 @@ export function AdminSettingsSection({ data, actorId, actorEmail, onRefresh, not
     }
   };
 
+  const bd = form.bdPayments ?? {};
+  const mfsList: Array<{ key: 'bkash' | 'nagad' | 'rocket' | 'upay' | 'cellfin'; label: string }> = [
+    { key: 'bkash', label: 'bKash' },
+    { key: 'nagad', label: 'Nagad' },
+    { key: 'rocket', label: 'Rocket (DBBL)' },
+    { key: 'upay', label: 'Upay (UCB)' },
+    { key: 'cellfin', label: 'CellFin (IBBL)' },
+  ];
+
   return (
     <form onSubmit={handleSave} className="space-y-5 max-w-4xl">
       <div>
-        <h2 className="text-xl font-bold text-slate-900 dark:text-white">Platform Settings</h2>
-        <p className="text-xs text-slate-500">Global configuration stored in <code>siteSettings/public</code>.</p>
+        <h2 className="text-xl font-bold text-slate-900 dark:text-white">Platform &amp; Payment Settings</h2>
+        <p className="text-xs text-slate-500">Global configuration &amp; Bangladesh wallet/bank numbers stored in <code>siteSettings/public</code>.</p>
       </div>
       <div className={`${CARD_CLS} p-5 space-y-4`}>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -978,6 +1248,98 @@ export function AdminSettingsSection({ data, actorId, actorEmail, onRefresh, not
           <input className={INPUT_CLS} type="number" min={0} max={50} step="0.1" placeholder="Tax (%)" value={form.taxPercent ?? 0} onChange={(e) => setForm((p) => ({ ...p, taxPercent: Number(e.target.value) }))} />
         </div>
         <textarea className={INPUT_CLS} rows={2} placeholder="Default SEO Meta Description" value={form.seoDescription || ''} onChange={(e) => setForm((p) => ({ ...p, seoDescription: e.target.value }))} />
+
+        {/* Bangladesh All Payment Methods Config */}
+        <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-4">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">Bangladesh Mobile Banking (MFS) &amp; Bank Accounts</h3>
+            <p className="text-[11px] text-slate-500">Enter your real wallet/bank numbers so customers can copy them and submit TrxID at checkout. Leave blank for Sandbox test mode.</p>
+          </div>
+          <div className="space-y-2.5">
+            {mfsList.map(({ key, label }) => {
+              const cfg = defaultMfs(bd[key]);
+              return (
+                <div key={key} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <label className="sm:col-span-3 inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={cfg.enabled}
+                      onChange={(e) => updateMfs(key, { enabled: e.target.checked })}
+                    />
+                    {label}
+                  </label>
+                  <input
+                    className={`${INPUT_CLS} sm:col-span-6 font-mono`}
+                    placeholder="01XXXXXXXXX"
+                    value={cfg.accountNumber}
+                    onChange={(e) => updateMfs(key, { accountNumber: e.target.value })}
+                  />
+                  <select
+                    className={`${INPUT_CLS} sm:col-span-3`}
+                    value={cfg.accountType}
+                    onChange={(e) => updateMfs(key, { accountType: e.target.value as BdMfsAccountConfig['accountType'] })}
+                  >
+                    <option value="Personal">Personal</option>
+                    <option value="Merchant">Merchant</option>
+                    <option value="Agent">Agent</option>
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={bd.bank?.enabled !== false}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    bdPayments: {
+                      ...(p.bdPayments || {}),
+                      bank: { ...(p.bdPayments?.bank || { enabled: true, bankName: '', accountName: '', accountNumber: '' }), enabled: e.target.checked },
+                    },
+                  }))
+                }
+              />
+              Enable BD Bank Transfer (EFT / BEFTN / NPSB)
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input className={INPUT_CLS} placeholder="Bank Name (e.g. Dutch-Bangla / City / IBBL)" value={bd.bank?.bankName || ''} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), bank: { ...(p.bdPayments?.bank || { enabled: true, bankName: '', accountName: '', accountNumber: '' }), bankName: e.target.value } } }))} />
+              <input className={INPUT_CLS} placeholder="Account Name" value={bd.bank?.accountName || ''} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), bank: { ...(p.bdPayments?.bank || { enabled: true, bankName: '', accountName: '', accountNumber: '' }), accountName: e.target.value } } }))} />
+              <input className={`${INPUT_CLS} font-mono`} placeholder="Account Number" value={bd.bank?.accountNumber || ''} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), bank: { ...(p.bdPayments?.bank || { enabled: true, bankName: '', accountName: '', accountNumber: '' }), accountNumber: e.target.value } } }))} />
+              <div className="grid grid-cols-2 gap-2">
+                <input className={INPUT_CLS} placeholder="Branch" value={bd.bank?.branch || ''} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), bank: { ...(p.bdPayments?.bank || { enabled: true, bankName: '', accountName: '', accountNumber: '' }), branch: e.target.value } } }))} />
+                <input className={`${INPUT_CLS} font-mono`} placeholder="Routing #" value={bd.bank?.routingNumber || ''} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), bank: { ...(p.bdPayments?.bank || { enabled: true, bankName: '', accountName: '', accountNumber: '' }), routingNumber: e.target.value } } }))} />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={bd.sslcommerzEnabled !== false} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), sslcommerzEnabled: e.target.checked } }))} />
+              SSLCommerz (Sandbox)
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={bd.cardEnabled !== false} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), cardEnabled: e.target.checked } }))} />
+              Intl. Card (Sandbox)
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={bd.stripeEnabled !== false} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), stripeEnabled: e.target.checked } }))} />
+              Stripe (Sandbox)
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={bd.payOnCompletionEnabled !== false} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), payOnCompletionEnabled: e.target.checked } }))} />
+              Cash / Pay on Completion
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <input className={INPUT_CLS} placeholder="Extra payment note (EN)" value={bd.instructionsEn || ''} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), instructionsEn: e.target.value } }))} />
+            <input className={INPUT_CLS} placeholder="অতিরিক্ত পেমেন্ট নির্দেশনা (BN)" value={bd.instructionsBn || ''} onChange={(e) => setForm((p) => ({ ...p, bdPayments: { ...(p.bdPayments || {}), instructionsBn: e.target.value } }))} />
+          </div>
+        </div>
 
         <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-3">
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -1016,7 +1378,7 @@ export function AdminSettingsSection({ data, actorId, actorEmail, onRefresh, not
           )}
         </div>
         <div className="text-xs text-amber-600 dark:text-amber-400">
-          Payment Mode is locked to <strong>Sandbox Mode</strong>. Live gateways must be configured server-side before production billing.
+          Live gateway webhooks are not connected yet — submitted TrxIDs are reviewed manually in <strong>Payments</strong> and never collect PINs, OTPs, or card CVVs.
         </div>
         <button type="submit" disabled={busy} className={BTN_PRIMARY}>{busy ? 'Saving...' : 'Save Settings'}</button>
       </div>

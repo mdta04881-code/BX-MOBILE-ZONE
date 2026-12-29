@@ -89,6 +89,13 @@ export function Header() {
           </button>
           <button
             type="button"
+            onClick={() => go({ page: 'deposit' })}
+            className={navLinkClass(route.page === 'deposit')}
+          >
+            {t(language, 'navDeposit')}
+          </button>
+          <button
+            type="button"
             onClick={() => go({ page: 'track-order' })}
             className={navLinkClass(route.page === 'track-order')}
           >
@@ -181,6 +188,7 @@ export function Header() {
               { label: t(language, 'navProducts'), action: () => go({ page: 'products' }) },
               { label: t(language, 'navServices'), action: () => go({ page: 'services' }) },
               { label: t(language, 'navDeals'), action: () => go({ page: 'deals' }) },
+              { label: t(language, 'navDeposit'), action: () => go({ page: 'deposit' }) },
               { label: t(language, 'navTrack'), action: () => go({ page: 'track-order' }) },
               { label: t(language, 'contact'), action: () => go({ page: 'contact' }) },
             ].map((item) => (

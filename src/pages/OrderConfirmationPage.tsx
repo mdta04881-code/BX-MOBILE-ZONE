@@ -1,9 +1,32 @@
-import React from 'react';
-import { CheckCircle2, PackageSearch, LayoutDashboard } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { CheckCircle2, Download, PackageSearch, LayoutDashboard } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
+import { downloadPaymentReceiptHtml, getPaymentMethodLabel } from '../components/BdPaymentCheckout.tsx';
+import type { PaymentMethod } from '../types/marketplace.ts';
+
+interface StoredReceipt {
+  orderNumber: string;
+  paymentMethod: PaymentMethod;
+  amountBdt: number;
+  senderNumber?: string;
+  trxId?: string;
+  customerName?: string;
+  date?: string;
+}
 
 export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) {
   const { language, navigate } = useApp();
+
+  const receipt = useMemo<StoredReceipt | null>(() => {
+    try {
+      const raw = sessionStorage.getItem('bx_last_receipt');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as StoredReceipt;
+      return parsed.orderNumber === orderNumber ? parsed : null;
+    } catch {
+      return null;
+    }
+  }, [orderNumber]);
 
   return (
     <div className="max-w-2xl mx-auto px-4 sm:px-6 py-20">
@@ -13,25 +36,47 @@ export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) 
         </div>
         <div className="space-y-2">
           <h1 className="font-display font-bold text-3xl text-slate-900 dark:text-white">
-            {language === 'bn' ? 'অর্ডার গ্রহণ করা হয়েছে!' : 'Order Confirmed (Sandbox)'}
+            {language === 'bn' ? 'অর্ডার গ্রহণ করা হয়েছে!' : 'Order Confirmed'}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
             {language === 'bn'
-              ? 'আপনার অর্ডারটি স্যান্ডবক্স মোডে সংরক্ষিত হয়েছে। কোনো লাইভ পেমেন্ট কাটা হয়নি।'
-              : 'Your order and immutable item snapshot have been saved in Sandbox Mode. No live payment was charged.'}
+              ? 'আপনার অর্ডার ও পেমেন্ট তথ্য সংরক্ষিত হয়েছে। TrxID যাচাইয়ের পর অর্ডার স্ট্যাটাস আপডেট হবে (স্যান্ডবক্স / ম্যানুয়াল যাচাই)।'
+              : 'Your order and payment record have been saved. Any submitted TrxID is pending verification in the store dashboard (no live gateway charged).'}
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 px-5 py-4">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 px-5 py-4 space-y-2">
           <div className="text-xs text-slate-500 dark:text-slate-400">
             {language === 'bn' ? 'অর্ডার নম্বর' : 'Order Number'}
           </div>
-          <div className="font-mono font-bold text-xl text-blue-600 dark:text-cyan-400 mt-1">
+          <div className="font-mono font-bold text-xl text-blue-600 dark:text-cyan-400">
             {orderNumber}
           </div>
+          {receipt && (
+            <div className="pt-2 mt-2 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+              <div>Method: <strong>{getPaymentMethodLabel(receipt.paymentMethod)}</strong></div>
+              <div>Amount: <strong className="font-mono">BDT {Math.round(receipt.amountBdt)}</strong></div>
+              {receipt.trxId && (
+                <div>TrxID: <strong className="font-mono text-emerald-600 dark:text-emerald-400">{receipt.trxId}</strong></div>
+              )}
+              {receipt.senderNumber && (
+                <div>Sender: <strong className="font-mono">{receipt.senderNumber}</strong></div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap justify-center gap-3 pt-2">
+          {receipt && (
+            <button
+              type="button"
+              onClick={() => downloadPaymentReceiptHtml(receipt)}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-white cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              {language === 'bn' ? 'HTML রিসিট ডাউনলোড' : 'Download HTML Receipt'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => navigate({ page: 'track-order', orderNumber })}

@@ -188,7 +188,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (user: User): Promise<UserRole> => {
       const [prof, adminOk] = await Promise.all([
         ensureUserProfile(user.uid, user.email ?? '', user.displayName ?? '', language, currency),
-        resolveIsSuperAdmin(user.uid, user.emailVerified),
+        resolveIsSuperAdmin(user.uid, user.emailVerified, user.email),
       ]);
       setProfile(prof);
       const effectiveRole: UserRole = adminOk ? 'super_admin' : 'customer';
